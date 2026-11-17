@@ -221,10 +221,13 @@ const AUTHORIZATION_MAP_PHASE_1B = {
   getDeliveryConfirmationSettings: E_MANAGER,
   updateDeliveryConfirmationPolicy: "confirmedCallable:systemAdmin",
   getDeliveryConfirmationReport: E_MANAGER,
+  previewManualDeliveryConfirmation: E_MANAGER,
+  sendManualDeliveryConfirmation: E_MANAGER,
   retryDeliveryConfirmation: E_MANAGER,
   resumeDeliveryConfirmation: E_MANAGER,
   notifyDeliveryConfirmationCompleted: "onDocumentUpdated",
   getConfirmedBroadcastSettings: E_MANAGER,
+  saveConfirmedBroadcastDraft: E_MANAGER,
   previewConfirmedBroadcastMail: E_MANAGER,
   startConfirmedBroadcastDelivery: E_MANAGER,
   getConfirmedBroadcastJob: E_MANAGER,
@@ -327,8 +330,8 @@ const authorizationOf = (rhs) => {
 test("Phase 1B: 全exportの入口・認可レベル・対象イベントのresolverが正式マップと一致する(callableの追加・削除も無い)", () => {
   const current = Object.fromEntries(exportsInIndex.map(({name, rhs}) => [name, authorizationOf(rhs)]));
   assert.deepEqual(current, AUTHORIZATION_MAP_PHASE_1B);
-  // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本
-  assert.equal(exportsInIndex.length, 89);
+  // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本 + 手動配信確認2本 + 一斉メール下書き保存1本
+  assert.equal(exportsInIndex.length, 92);
 });
 
 test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていない(残すのはlegacyの明示allowlistだけ)", () => {

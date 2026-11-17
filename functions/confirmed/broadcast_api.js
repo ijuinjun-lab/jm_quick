@@ -1,5 +1,5 @@
 const {loadConfirmedEvent} = require('./winner_mail_api');
-const {broadcastSnapshot, collectBroadcastRecipients, composeBroadcastMailFor, digest, fail} = require('./broadcast_message');
+const {broadcastSnapshot, collectBroadcastRecipients, composeBroadcastMailFor, digest, fail, excludedOf, testCandidateReasons} = require('./broadcast_message');
 const {JOB} = require('./send_jobs');
 const {transactionalReader} = require('./reminder_recovery');
 const iso = (v) => v?.toDate?.().toISOString() || null;
@@ -27,6 +27,13 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
     ]);
     const originalBatch = new Map(participants.docs.map((d) => [d.id, d.data().importBatchId]));
     const sequences = new Map(batches.docs.map((d) => [d.id, d.data().sequence]));
+    const participantById = new Map(participants.docs.map((d) => [d.id, d.data()]));
+    const batchById = new Map(batches.docs.map((d) => [d.id, d.data()]));
+    // Display-only hints for internal test applications. Never applied automatically.
+    const testCandidates = targets.recipients.map((r) => {
+      const p = participantById.get(r.participantId) || {};
+      return {participantId: r.participantId, batchSequence: sequences.get(p.importBatchId) ?? null, reasons: testCandidateReasons(p, batchById.get(p.importBatchId))};
+    }).filter((c) => c.reasons.length);
     const counts = new Map();
     for (const recipient of targets.recipients) {
       const sequence = sequences.get(originalBatch.get(recipient.participantId));
@@ -40,14 +47,34 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
       const j = d.data();
       return {jobId: d.id, type: j.type, subject: j.snapshot?.template?.subject || '', body: j.snapshot?.template?.introBody || '',
         createdBy: j.createdBy, createdAt: iso(j.createdAt), startedAt: iso(j.broadcastStartedAt || j.dispatchRequestedAt),
+        closingBody: j.snapshot?.broadcastOptions?.applicationBlock ? j.snapshot.template.closingBody : '',
+        excludedByAdminCount: j.excludedByAdminCount || 0,
         targetCount: j.targetCount, sentCount: j.sentCount, failedCount: j.failedCount, unknownCount: j.unknownCount, status: j.status};
     }).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    return {...targets, batchCounts, history};
+    const saved = await draftRef(db, data.eventId).get();
+    const savedDraft = saved.exists ? {...saved.data().draft, revision: saved.data().revision, updatedBy: saved.data().updatedBy, updatedAt: iso(saved.data().updatedAt)} : null;
+    return {...targets, batchCounts, history, testCandidates, savedDraft};
+  }
+  // Saved drafts are admin text only: no participant data changes, no job, no delivery, no schedule.
+  const draftRef = (db, eventId) => db.collection('broadcastDrafts').doc(eventId);
+  async function saveDraft({identity, data}) {
+    parse(data, ['draft', 'expectedRevision']); const db = getDb();
+    const {event} = await loadConfirmedEvent(db, data.eventId);
+    broadcastSnapshot(data.eventId, event, data.draft);
+    if (!Number.isInteger(data.expectedRevision) || data.expectedRevision < 0) fail('invalid-request');
+    const draft = Object.fromEntries(Object.entries(data.draft).filter(([k]) => ['subject', 'body', 'includeDetails', 'includeQr', 'closingBody', 'excludedParticipantIds'].includes(k)));
+    return db.runTransaction(async (tx) => {
+      const ref = draftRef(db, data.eventId), old = await tx.get(ref);
+      const revision = old.exists ? old.data().revision : 0;
+      if (revision !== data.expectedRevision) fail('draft-conflict');
+      tx.set(ref, {eventId: data.eventId, draft, revision: revision + 1, updatedBy: identity.uid, updatedAt: serverTimestamp()});
+      return {revision: revision + 1};
+    });
   }
   async function prepare(db, data) {
     const {event} = await loadConfirmedEvent(db, data.eventId);
     const snapshot = broadcastSnapshot(data.eventId, event, data.draft);
-    const targets = await collectBroadcastRecipients(db, data.eventId, event);
+    const targets = await collectBroadcastRecipients(db, data.eventId, event, null, excludedOf(snapshot));
     return {snapshot, ...targets, confirmation: digest([snapshot, targets.fingerprint])};
   }
   async function preview({data}) {
@@ -58,7 +85,7 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
     const rendered = await composeBroadcastMailFor({db, snapshot: p.snapshot, participantId: data.participantId, participant, appBaseUrl: getAppBaseUrl(), generateQrPng});
     if (!rendered.ok) fail('mail-not-ready');
     return {...rendered, ready: true, qrPngBase64: rendered.attachments[0]?.contentBase64 || '',
-      recipients: p.recipients, targetCount: p.targets.length, confirmation: p.confirmation};
+      recipients: p.recipients, targetCount: p.targets.length, adminExcludedCount: p.adminExcludedCount, confirmation: p.confirmation};
   }
   async function start({identity, data}) {
     parse(data, ['draft', 'operationId', 'confirmation', 'recipientsConfirmed']);
@@ -78,7 +105,8 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
       const snapshot = {...p.snapshot, broadcastJobId: jobId, broadcastConfirmation: p.confirmation, broadcastTargets: p.targets,
         recipientSafetyFingerprints: Object.fromEntries(p.recipients.map((r) => [r.participantId, r.safetyFingerprint]))};
       const j = {eventId: data.eventId, batchId: null, batchSequence: null, type: 'broadcast', status: JOB.PREPARING,
-        targetCount: p.targets.length, excludedInactiveCount: p.excludedCount, sentCount: 0, failedCount: 0, unknownCount: 0,
+        targetCount: p.targets.length, excludedInactiveCount: p.excludedCount, sentCount: 0,
+        ...(excludedOf(p.snapshot).length ? {excludedByAdminCount: p.adminExcludedCount} : {}), failedCount: 0, unknownCount: 0,
         batchCreatedCount: null, templateVersion: 1, snapshot, createdBy: identity.uid, createdAt: serverTimestamp(), broadcastStartedAt: serverTimestamp(), completedAt: null};
       tx.create(ref, j); return j;
     });
@@ -138,6 +166,6 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
       return {status: 'pending'};
     });
   }
-  return {settings, preview, start, getJob, resume, retry, recovery, confirmRecovery};
+  return {settings, saveDraft, preview, start, getJob, resume, retry, recovery, confirmRecovery};
 }
 module.exports = {createBroadcastApi};

@@ -984,7 +984,8 @@ exports.startConfirmedWinnerMailDelivery = confirmedEventCallable("eventManager"
 const {createBroadcastApi} = require("./confirmed/broadcast_api");
 const broadcastApi = createBroadcastApi({getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(), winnerSendApi});
 exports.getConfirmedBroadcastSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.settings, {enforceAppCheck: true, timeoutSeconds: 300});
-exports.previewConfirmedBroadcastMail = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.preview, {enforceAppCheck: true, timeoutSeconds: 300});
+exports.saveConfirmedBroadcastDraft = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.saveDraft, {enforceAppCheck: true, timeoutSeconds: 60});
+exports.previewConfirmedBroadcastMail =confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.preview, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.startConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.start, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.getConfirmedBroadcastJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.getJob, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.resumeConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.resume, {enforceAppCheck: true, timeoutSeconds: 300});

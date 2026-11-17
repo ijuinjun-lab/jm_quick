@@ -25,7 +25,15 @@ class _BroadcastPageState extends State<BroadcastPage> {
       .map((e) => '${e.value} ${counts?[e.key] ?? 0}件')
       .join(' / ');
   late final service = widget.service ?? TestMailService();
-  final subject = TextEditingController(), body = TextEditingController();
+  final subject = TextEditingController(),
+      body = TextEditingController(),
+      closing = TextEditingController();
+  // 原稿形式: 前半本文 → ＜お申込内容＞(自動) → 後半本文
+  bool applicationLayout = false;
+  // この送信に限り宛先から外す申込(社内テスト等)。参加者・資格は変更しない。
+  final excluded = <String>{};
+  int savedRevision = 0;
+  String? savedInfo;
   final recipientsScroll = ScrollController();
   final recipientsHorizontalScroll = ScrollController();
   Map<String, dynamic>? settings, preview, detail;
@@ -44,9 +52,24 @@ class _BroadcastPageState extends State<BroadcastPage> {
   Map<String, dynamic> get draft => {
     'subject': subject.text,
     'body': body.text,
-    'includeDetails': details,
+    'includeDetails': applicationLayout || details,
     'includeQr': qr,
+    if (applicationLayout) 'closingBody': closing.text,
+    if (excluded.isNotEmpty)
+      'excludedParticipantIds': excluded.toList()..sort(),
   };
+  List get allRecipients => settings?['recipients'] as List? ?? [];
+  List get sendRecipients => allRecipients
+      .where((r) => !excluded.contains(r['participantId']))
+      .toList();
+  Map<String, List> get candidateReasons => {
+    for (final c in settings?['testCandidates'] as List? ?? [])
+      c['participantId'] as String: c['reasons'] as List,
+  };
+  bool get draftReady =>
+      subject.text.trim().isNotEmpty &&
+      body.text.trim().isNotEmpty &&
+      (!applicationLayout || closing.text.trim().isNotEmpty);
   Future<Map<String, dynamic>> call(
     String name, [
     Map<String, dynamic> data = const {},
@@ -61,6 +84,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
   void dispose() {
     subject.dispose();
     body.dispose();
+    closing.dispose();
     recipientsScroll.dispose();
     recipientsHorizontalScroll.dispose();
     super.dispose();
@@ -84,12 +108,59 @@ class _BroadcastPageState extends State<BroadcastPage> {
     final value = await call('getConfirmedBroadcastSettings');
     if (!mounted) return;
     setState(() {
+      final firstLoad = settings == null;
       settings = value;
-      final list = value['recipients'] as List;
-      if (!list.any((r) => r['participantId'] == person)) {
-        person = list.isEmpty ? null : list.first['participantId'] as String;
+      final saved = value['savedDraft'] as Map?;
+      if (saved != null) {
+        savedRevision = saved['revision'] as int;
+        savedInfo = '保存済み下書き（第$savedRevision版 ${saved['updatedAt'] ?? ''}）';
+        // 入力中の内容は上書きしない。初回表示で未入力のときだけ読み込む。
+        if (firstLoad && subject.text.isEmpty && body.text.isEmpty) {
+          applyDraft(saved);
+        }
+      }
+      final ids = sendRecipients.map((r) => r['participantId']).toList();
+      if (!ids.contains(person)) {
+        person = ids.isEmpty ? null : ids.first as String;
       }
     });
+  }
+
+  void applyDraft(Map saved) {
+    subject.text = saved['subject'] as String? ?? '';
+    body.text = saved['body'] as String? ?? '';
+    applicationLayout = saved['closingBody'] != null;
+    closing.text = saved['closingBody'] as String? ?? '';
+    details = saved['includeDetails'] as bool? ?? true;
+    qr = saved['includeQr'] as bool? ?? true;
+    excluded
+      ..clear()
+      ..addAll((saved['excludedParticipantIds'] as List? ?? []).cast<String>());
+  }
+
+  Future<void> saveDraft() async {
+    final result = await call('saveConfirmedBroadcastDraft', {
+      'draft': draft,
+      'expectedRevision': savedRevision,
+    });
+    savedRevision = result['revision'] as int;
+    await load();
+    if (mounted) {
+      setState(() => savedInfo = '下書きを保存しました（第$savedRevision版）。送信はしていません。');
+    }
+  }
+
+  void toggleExcluded(String id, bool value) {
+    if (value) {
+      excluded.add(id);
+    } else {
+      excluded.remove(id);
+    }
+    final ids = sendRecipients.map((r) => r['participantId']).toList();
+    if (!ids.contains(person)) {
+      person = ids.isEmpty ? null : ids.first as String;
+    }
+    changed();
   }
 
   void changed() => setState(() {
@@ -108,6 +179,20 @@ class _BroadcastPageState extends State<BroadcastPage> {
           const Text('送信対象を取得しています。')
         else ...[
           Text('現在の送信対象総数：${recipients.length}申込'),
+          Text(
+            '除外指定：${recipients.where((r) => excluded.contains(r['participantId'])).length}申込 → 送信予定：${sendRecipients.length}申込（1申込につき1通）',
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          if (candidateReasons.isNotEmpty) ...[
+            Text(
+              '社内テストの可能性がある申込：${candidateReasons.length}件（自動では除外しません。表の「除外」で指定してください）',
+            ),
+            for (final r in recipients)
+              if (candidateReasons.containsKey(r['participantId']))
+                Text(
+                  '・${r['name']} / ${r['email']}：${candidateReasons[r['participantId']]!.join('、')}${excluded.contains(r['participantId']) ? '（除外指定済み）' : ''}',
+                ),
+          ],
           const Text('取込回別件数（参加者の初回取込を基準に集計）'),
           if (batches == null)
             const Text('取込回情報を取得できません。対象総数・宛先一覧をご確認ください。')
@@ -139,7 +224,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                         controller: recipientsHorizontalScroll,
                         scrollDirection: Axis.horizontal,
                         child: SizedBox(
-                          width: 900,
+                          width: 990,
                           child: Scrollbar(
                             controller: recipientsScroll,
                             thumbVisibility: true,
@@ -157,6 +242,12 @@ class _BroadcastPageState extends State<BroadcastPage> {
                                   ).colorScheme.surfaceContainerHighest,
                                 ),
                                 columns: const [
+                                  DataColumn(
+                                    label: SizedBox(
+                                      width: 50,
+                                      child: Text('除外'),
+                                    ),
+                                  ),
                                   DataColumn(
                                     label: SizedBox(
                                       width: 120,
@@ -198,7 +289,38 @@ class _BroadcastPageState extends State<BroadcastPage> {
                                             .asMap()
                                             .entries)
                                       DataRow(
+                                        color:
+                                            excluded.contains(
+                                              r['participantId'],
+                                            )
+                                            ? WidgetStatePropertyAll(
+                                                Theme.of(
+                                                  context,
+                                                ).colorScheme.errorContainer,
+                                              )
+                                            : null,
                                         cells: [
+                                          DataCell(
+                                            entry.key == 0
+                                                ? Checkbox(
+                                                    key: Key(
+                                                      'exclude-${r['participantId']}',
+                                                    ),
+                                                    value: excluded.contains(
+                                                      r['participantId'],
+                                                    ),
+                                                    onChanged: busy || attempted
+                                                        ? null
+                                                        : (v) => setState(
+                                                            () => toggleExcluded(
+                                                              r['participantId']
+                                                                  as String,
+                                                              v!,
+                                                            ),
+                                                          ),
+                                                  )
+                                                : const SizedBox(width: 50),
+                                          ),
                                           DataCell(
                                             SizedBox(
                                               width: 120,
@@ -300,7 +422,9 @@ class _BroadcastPageState extends State<BroadcastPage> {
   Future<void> start() async {
     if (!await confirm(
       '正式な一斉メールを送信',
-      '${preview!['targetCount']}申込へ「${subject.text}」を送信します。テスト送信ではありません。',
+      '${preview!['targetCount']}申込へ「${subject.text}」を送信します。'
+          '${excluded.isEmpty ? '' : '除外指定${preview!['adminExcludedCount'] ?? excluded.length}申込には送信しません。'}'
+          'テスト送信ではありません。',
     )) {
       return;
     }
@@ -425,19 +549,48 @@ class _BroadcastPageState extends State<BroadcastPage> {
                   enabled: !busy && !attempted,
                   minLines: 5,
                   maxLines: 12,
-                  decoration: const InputDecoration(labelText: '本文'),
+                  decoration: InputDecoration(
+                    labelText: applicationLayout ? '本文（お申込内容より前）' : '本文',
+                  ),
                   onChanged: (_) => changed(),
                 ),
                 CheckboxListTile(
-                  value: details,
-                  title: const Text('開催情報・参加内容・問い合わせ先を表示'),
+                  key: const Key('broadcastApplicationLayout'),
+                  value: applicationLayout,
+                  title: const Text('原稿形式：本文の途中に＜お申込内容＞を差し込む'),
+                  subtitle: const Text(
+                    '前半本文 → ＜お申込内容＞（各申込の現在有効な参加プログラム・時間・人数を自動表示）→ 後半本文。開催情報・注意事項・問い合わせ先は本文に記載します。',
+                  ),
                   onChanged: busy || attempted
                       ? null
                       : (v) {
-                          details = v!;
+                          applicationLayout = v!;
                           changed();
                         },
                 ),
+                if (applicationLayout)
+                  TextField(
+                    key: const Key('broadcastClosingBody'),
+                    controller: closing,
+                    enabled: !busy && !attempted,
+                    minLines: 5,
+                    maxLines: 20,
+                    decoration: const InputDecoration(
+                      labelText: '本文（お申込内容より後）',
+                    ),
+                    onChanged: (_) => changed(),
+                  )
+                else
+                  CheckboxListTile(
+                    value: details,
+                    title: const Text('開催情報・参加内容・問い合わせ先を表示'),
+                    onChanged: busy || attempted
+                        ? null
+                        : (v) {
+                            details = v!;
+                            changed();
+                          },
+                  ),
                 CheckboxListTile(
                   value: qr,
                   title: const Text('既存QR・Web参加証リンクを表示'),
@@ -449,19 +602,23 @@ class _BroadcastPageState extends State<BroadcastPage> {
                         },
                 ),
                 if (settings != null) ...[
+                  if (savedInfo != null) Text(savedInfo!),
+                  OutlinedButton(
+                    key: const Key('broadcastSaveDraft'),
+                    onPressed: busy || attempted || !draftReady
+                        ? null
+                        : () => run(saveDraft),
+                    child: const Text('下書きを保存（送信しません）'),
+                  ),
                   Text('送信操作', style: Theme.of(context).textTheme.titleLarge),
                   OutlinedButton(
                     onPressed:
-                        busy ||
-                            attempted ||
-                            person == null ||
-                            subject.text.trim().isEmpty ||
-                            body.text.trim().isEmpty
+                        busy || attempted || person == null || !draftReady
                         ? null
                         : () => showDialog<void>(
                             context: context,
                             builder: (_) => _BroadcastPreviewDialog(
-                              recipients: settings!['recipients'] as List,
+                              recipients: sendRecipients,
                               render: (id) => call(
                                 'previewConfirmedBroadcastMail',
                                 {'draft': draft, 'participantId': id},
@@ -488,11 +645,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                   ),
                   FilledButton(
                     onPressed:
-                        busy ||
-                            attempted ||
-                            person == null ||
-                            subject.text.trim().isEmpty ||
-                            body.text.trim().isEmpty
+                        busy || attempted || person == null || !draftReady
                         ? null
                         : () => run(() async {
                             final p = await call(
@@ -512,10 +665,15 @@ class _BroadcastPageState extends State<BroadcastPage> {
               ],
               if (preview != null) ...[
                 Text('送信対象 ${preview!['targetCount']}申込'),
-                if (preview!['targetCount'] !=
-                    (settings?['recipients'] as List?)?.length)
+                if (excluded.isNotEmpty)
+                  Text(
+                    '除外指定 ${preview!['adminExcludedCount'] ?? excluded.length}申込（送信しません）',
+                  ),
+                if (preview!['targetCount'] != sendRecipients.length)
                   const Text('初期表示から対象人数が変わりました。以下の最新の宛先一覧・人数をご確認ください。'),
-                SelectableText('件名：${subject.text}\n本文：${body.text}'),
+                SelectableText(
+                  '件名：${subject.text}\n本文：${body.text}${applicationLayout ? '\n＜お申込内容＞（各申込ごとに自動表示）\n後半本文：${closing.text}' : ''}',
+                ),
                 for (final r in preview!['recipients'] as List)
                   ListTile(
                     title: Text('${r['name']} / ${r['email']}'),
@@ -578,7 +736,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                     '${j['type'] == 'reminder' ? '旧リマインド / ' : ''}${j['subject']}',
                   ),
                   subtitle: Text(
-                    '${j['createdAt']} / 作成者 ${j['createdBy']}\n送信開始 ${j['startedAt'] ?? '未開始'}\n対象 ${j['targetCount']} / 済 ${j['sentCount']} / 失敗 ${j['failedCount']} / 不明 ${j['unknownCount']}',
+                    '${j['createdAt']} / 作成者 ${j['createdBy']}\n送信開始 ${j['startedAt'] ?? '未開始'}\n対象 ${j['targetCount']} / 済 ${j['sentCount']} / 失敗 ${j['failedCount']} / 不明 ${j['unknownCount']}${(j['excludedByAdminCount'] ?? 0) > 0 ? ' / 除外指定 ${j['excludedByAdminCount']}' : ''}',
                   ),
                   onTap: busy
                       ? null

@@ -34,8 +34,34 @@ function winnerIntroHtml(text) {
     .map((part) => paragraphsHtml(part.trim(), P)).join(`\n${DOTTED_RULE_HTML}\n`);
 }
 
+// 一斉メールの原稿形式(broadcastOptions.applicationBlock): 「宛名 → 前半本文 → ＜お申込内容＞(参加者ごとの現在有効な資格) → 後半本文」。
+// 開催情報・注意事項・問い合わせ先は管理者の本文に書く(当選メール設定の注意事項・問い合わせ先は自動挿入しない)。
+// 旧snapshot(applicationBlockなし)の出力は変えない。
+const APPLICATION_RULE = "====================";
+function applicationLines(vm) {
+  const lines = [APPLICATION_RULE, "＜お申込内容＞"];
+  for (const program of vm.programs) {
+    lines.push("", `■${program.name}`);
+    if (program.timeText) lines.push(`　参加時間：${program.timeText}`);
+    lines.push(`　参加人数（名）：${program.plannedCount}`);
+  }
+  if (vm.sourceRegisteredAtText) lines.push("", `お申込み日時（${vm.sourceRegisteredAtText}）`);
+  lines.push(APPLICATION_RULE);
+  return lines;
+}
+function qrTextLines(vm) {
+  return ["【受付用QRコード】", "当日は、受付用QRコードを受付でご提示ください。", "QRコードは、メールのHTML表示で画像として表示されます。",
+    "", "受付用QRコードが表示できない場合はこちら", vm.webPassUrl];
+}
+function applicationBlockText(vm, template, broadcastOptions) {
+  const lines = [`${vm.recipientName} 様`, "", template.introBody, "", ...applicationLines(vm), "", template.closingBody];
+  if (broadcastOptions.includeQr) lines.push("", RULE, ...qrTextLines(vm));
+  return `${lines.join("\n")}\n`;
+}
+
 // テキスト版。QR画像は表示できないため、Web参加証URLを必ず載せる。
 function buildText(vm, template, {showEventName = false, broadcastOptions = null} = {}) {
+  if (broadcastOptions && broadcastOptions.applicationBlock) return applicationBlockText(vm, template, broadcastOptions);
   const lines = [];
   // 前日リマインドなど: 冒頭にイベント名を明示する(当選メールの出力は変えない)
   if (showEventName) lines.push(`【${vm.eventName}】`, "");
@@ -72,8 +98,32 @@ const P = "margin:0 0 14px 0;";
 const H2 = "margin:24px 0 8px 0;padding-top:16px;border-top:1px solid #d9dde3;font-size:16px;color:#17324d;";
 const H3 = "margin:14px 0 4px 0;font-size:15px;color:#17324d;";
 
+function qrHtmlParts(vm) {
+  return [`<h2 style="${H2}">受付用QRコード</h2>`,
+    `<p style="${P}">当日は、下記のQRコードを受付でご提示ください。</p>`,
+    `<p style="${P}text-align:center;"><img src="cid:${QR_CONTENT_ID}" alt="受付用QRコード" width="240" height="240" style="width:240px;height:240px;border:0;"></p>`,
+    `<p style="${P}">QRコードが表示されない場合は<a href="${escapeHtml(vm.webPassUrl)}">こちら</a></p>`,
+    `<p style="${P}font-size:12px;word-break:break-all;">${escapeHtml(vm.webPassUrl)}</p>`];
+}
+function applicationBlockHtml(vm, template, broadcastOptions) {
+  const parts = [`<p style="${P}font-size:16px;font-weight:bold;">${escapeHtml(vm.recipientName)} 様</p>`, paragraphsHtml(template.introBody, P)];
+  parts.push(`<p style="margin:20px 0 4px 0;">${APPLICATION_RULE}</p>`, `<p style="margin:0 0 8px 0;font-weight:bold;">＜お申込内容＞</p>`);
+  for (const program of vm.programs) {
+    const rows = [`■${escapeHtml(program.name)}`];
+    if (program.timeText) rows.push(`　参加時間：${escapeHtml(program.timeText)}`);
+    rows.push(`　参加人数（名）：${program.plannedCount}`);
+    parts.push(`<p style="${P}">${rows.join("<br>")}</p>`);
+  }
+  if (vm.sourceRegisteredAtText) parts.push(`<p style="${P}">お申込み日時（${escapeHtml(vm.sourceRegisteredAtText)}）</p>`);
+  parts.push(`<p style="margin:0 0 20px 0;">${APPLICATION_RULE}</p>`, paragraphsHtml(template.closingBody, P));
+  if (broadcastOptions.includeQr) parts.push(...qrHtmlParts(vm));
+  return parts;
+}
+
 function buildHtml(vm, template, subject, {showEventName = false, broadcastOptions = null} = {}) {
   const parts = [];
+  if (broadcastOptions && broadcastOptions.applicationBlock) parts.push(...applicationBlockHtml(vm, template, broadcastOptions));
+  else {
   if (showEventName) parts.push(`<p style="${P}font-size:18px;font-weight:bold;color:#17324d;">${escapeHtml(vm.eventName)}</p>`);
   parts.push(`<p style="${P}font-size:16px;font-weight:bold;">${escapeHtml(vm.recipientName)} 様</p>`);
   parts.push(showEventName ? paragraphsHtml(template.introBody, P) : winnerIntroHtml(template.introBody));
@@ -109,6 +159,7 @@ function buildHtml(vm, template, subject, {showEventName = false, broadcastOptio
   if (vm.participationLayout) parts.push(`<div style="margin-top:20px;">${paragraphsHtml(template.closingBody, P)}</div>`);
   if (vm.contact) {
     parts.push(`<h2 style="${H2}">お問い合わせ先</h2>`, paragraphsHtml(vm.contact, P));
+  }
   }
   }
   return `<!DOCTYPE html>

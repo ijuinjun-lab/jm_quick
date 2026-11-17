@@ -64,7 +64,10 @@ test('confirmation hides round and job ID; all other content and internal job da
    }
    const round = `配信回：${job.batchSequence ? `第${job.batchSequence}回` : `一斉配信 ${job.jobId}`}`;
    const type = `配信種別：${LABELS[kind]}`;
-   const restored = {...message,
+   // rendererVersion is a hash of the renderer sources and changes with any renderer edit (e.g. a new broadcast layout).
+   // Pin the participant-visible content against the recorded version so unrelated layouts stay byte-identical.
+   assert.equal(message.rendererVersion,RENDERER_VERSION);
+   const restored = {...message, rendererVersion:before.rendererVersion,
      html:message.html.replace(type+'<br>',type+'<br>'+round+'<br>'),
      text:message.text.replace(type+'\n',type+'\n'+round+'\n')};
    assert.equal(createHash('sha256').update(JSON.stringify(restored)).digest('hex'),before[kind],kind);
