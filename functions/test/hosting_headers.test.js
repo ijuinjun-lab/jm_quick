@@ -12,7 +12,7 @@ const {test} = require("node:test");
 const ROOT = path.join(__dirname, "..", "..");
 const config = JSON.parse(fs.readFileSync(path.join(ROOT, "firebase.json"), "utf8"));
 const headers = config.hosting.headers;
-const NOINDEX_SOURCES = ["/p/**", "/reception", "/reception/**", "/e/**", "/admin", "/admin/**", "/demo-admin", "/demo-admin/**", "/console", "/console/**"];
+const NOINDEX_SOURCES = ["/p/**", "/reception", "/reception/**", "/e/**", "/admin", "/admin/**", "/demo-admin", "/demo-admin/**", "/m", "/console", "/console/**"];
 
 test("既存のCache-Control(全パス)が維持されている", () => {
   const all = headers.find((h) => h.source === "**");

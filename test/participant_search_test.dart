@@ -166,6 +166,17 @@ class _FakeSearch implements ParticipantSearchService {
       qrPng: _png,
     );
   }
+
+  final testChanges = <(String, bool)>[];
+
+  @override
+  Future<void> setTestParticipant({
+    required String eventId,
+    required String participantId,
+    required bool isTest,
+  }) async {
+    testChanges.add((participantId, isTest));
+  }
 }
 
 Future<void> _pumpPage(
@@ -345,6 +356,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('participant-detail-error')), findsOneWidget);
     expect(find.byKey(const Key('participant-qr-image')), findsNothing);
+  });
+
+  testWidgets('社内テスト参加者の指定はイベント管理者だけに表示し、切り替えるとサーバーへ送って読み直す', (tester) async {
+    for (final manager in [false, true]) {
+      final search = _FakeSearch([_hit('p1', '山田 花子')]);
+      tester.view.physicalSize = const Size(390, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ParticipantDetailPage(
+            key: ValueKey(manager), // 繰り返しごとに新しい画面として作る
+            eventId: 'ev1',
+            participantId: 'p1',
+            service: search,
+            receptionService: FakeReceptionService(programs: []),
+            canManageTests: manager,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const Key('participant-test-switch'));
+      expect(toggle, manager ? findsOneWidget : findsNothing);
+      if (manager) {
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(search.testChanges, [('p1', true)]);
+        expect(search.cards.length, 2, reason: '切り替え後に最新の状態を読み直す');
+      }
+    }
   });
 
   test('画面は個人情報を端末に保存せず、Firestoreを直接読まない', () {

@@ -25,7 +25,10 @@ const LEGACY_API_STAFF = ["getLegacyReceptionView", "checkInLegacyParticipant", 
 // ログインなしで呼べる従来方式の公開入口(publicCapabilityCallable)。増やさない。参加者本人のcapability(participantId+publicId)か当日参加登録だけ。
 // 招待リンクを開いた本人向けの1本(招待tokenのcapability。Phase 4)も、このラッパーで公開する(App Check・rate limit)。
 const PUBLIC_INVITATION_EXPORTS = ["getEventInvitation"];
-const PUBLIC_CAPABILITY_EXPORTS = ["registerWalkIn", "getLegacyParticipantPage", "confirmLegacyParticipation", "answerLegacyReconfirmation", ...PUBLIC_INVITATION_EXPORTS];
+// 改修E: 主催者向けモニターの閲覧(ログイン不要・App Check・閲覧URLのtoken必須・集計値だけ)。仕様で「主催者のアカウント登録・ログイン不要」が
+// 求められたため追加した1本。個人情報・書込み・メール送信の入口ではない。
+const PUBLIC_MONITOR_EXPORTS = ["getConfirmedMonitorSummary"];
+const PUBLIC_CAPABILITY_EXPORTS = ["registerWalkIn", "getLegacyParticipantPage", "confirmLegacyParticipation", "answerLegacyReconfirmation", ...PUBLIC_INVITATION_EXPORTS, ...PUBLIC_MONITOR_EXPORTS];
 const ACCESS_LEVELS = ["admin", "staffOrAdmin", "authenticated", "systemAdmin"];
 // Phase 1B: イベント単位の認可(confirmedEventCallable)。resolverはevent_scope.jsのEVENT_SCOPESだけ。
 const EVENT_ACCESS_LEVELS = ["eventManager", "eventStaff", "eventStaffOrLegacyStaff"];
@@ -287,6 +290,16 @@ const AUTHORIZATION_MAP_PHASE_1B = {
   // 改修B: 参加者検索・正式QR表示(読み取り専用。受付スタッフ以上。直接受付は上の受付APIを使う)
   searchConfirmedParticipants: E_STAFF,
   getConfirmedParticipantCard: E_STAFF,
+  // 改修E・F: 社内テスト参加者の指定、主催者モニターの管理(イベント管理者以上)と閲覧(公開)
+  getConfirmedTestParticipants: E_MANAGER,
+  setConfirmedTestParticipant: E_MANAGER,
+  getConfirmedMonitorLink: E_MANAGER,
+  issueConfirmedMonitorLink: E_MANAGER,
+  updateConfirmedMonitorLinkExpiry: E_MANAGER,
+  revokeConfirmedMonitorLink: E_MANAGER,
+  endConfirmedMonitorLink: E_MANAGER,
+  getConfirmedMonitorReport: E_MANAGER,
+  getConfirmedMonitorSummary: "publicCapabilityCallable",
   listLegacyEvents: "confirmedCallable:admin",
   getLegacyEventAdminView: "confirmedCallable:admin",
   createLegacyEvent: "confirmedCallable:admin",
@@ -334,7 +347,7 @@ test("Phase 1B: 全exportの入口・認可レベル・対象イベントのreso
   const current = Object.fromEntries(exportsInIndex.map(({name, rhs}) => [name, authorizationOf(rhs)]));
   assert.deepEqual(current, AUTHORIZATION_MAP_PHASE_1B);
   // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本 + 手動配信確認2本 + 一斉メール下書き保存1本
-  assert.equal(exportsInIndex.length, 94); // 改修B: 参加者検索・正式QR表示の2本を追加
+  assert.equal(exportsInIndex.length, 103); // 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本を追加
 });
 
 test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていない(残すのはlegacyの明示allowlistだけ)", () => {
@@ -344,6 +357,8 @@ test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていな�
   // confirmed業務(名前にConfirmedを含むcallable)は、公開参加証・systemAdminのイベント作成以外はすべてイベント単位
   for (const {name, rhs} of exportsInIndex.filter((e) => /Confirmed/.test(e.name) && !/^onSchedule\(/.test(e.rhs))) {
     if (name === "getConfirmedParticipantPass") continue;
+    // 改修E: 主催者モニターの閲覧は公開入口(閲覧URLのtokenが対象イベントを決める。上の改修Eのテスト)
+    if (PUBLIC_MONITOR_EXPORTS.includes(name)) { assert.match(rhs, /^publicCapabilityCallable\(limitedByMonitorToken\(/); continue; }
     // 受付キーの3本は、イベント単位の認可の代わりに「data.eventIdの受付キー」をguardが検証する(上の受付スタッフ用QRのテスト)
     if (Object.hasOwn(RECEPTION_KEY_EXPORTS, name)) { assert.match(rhs, /^confirmedReceptionKeyCallable\(/); continue; }
     if (name === "createConfirmedEvent" || name === "updateConfirmedTestMailPolicy") { assert.match(rhs, /^confirmedCallable\("systemAdmin", /); continue; }
@@ -428,7 +443,7 @@ test("functions/legacy/ にはcallable・Firebaseを持ち込まない(公開は
 // Phase 10D: ログインなしで呼べるcallableは、この5本だけ(増やす・減らす・入口の種類を変えると失敗する)。
 const FIXED_PUBLIC_FIVE = ["getConfirmedParticipantPass", "registerWalkIn", "getLegacyParticipantPage", "confirmLegacyParticipation", "answerLegacyReconfirmation"];
 // Phase 4: 招待リンクを開いた本人向けの1本を追加した(合計6本)。
-const FIXED_PUBLIC = [...FIXED_PUBLIC_FIVE, ...PUBLIC_INVITATION_EXPORTS];
+const FIXED_PUBLIC = [...FIXED_PUBLIC_FIVE, ...PUBLIC_INVITATION_EXPORTS, ...PUBLIC_MONITOR_EXPORTS];
 
 test("Phase 10D/4: ログイン不要のcallableは意図した6本だけ(従来の5本+招待リンクの1本)+受付キー必須の3本", () => {
   const publicOnes = exportsInIndex.filter((e) => /^(confirmedPublicPassCallable|publicCapabilityCallable)\(/.test(e.rhs)).map((e) => e.name);
@@ -436,6 +451,19 @@ test("Phase 10D/4: ログイン不要のcallableは意図した6本だけ(従来
   // ログイン不要の残りは、受付スタッフ用QRの受付キーが必須の3本だけ(受付キーなしでは呼べない)
   assert.deepEqual(exportsInIndex.filter((e) => !/^confirmed(Event)?Callable\(/.test(e.rhs) && !/^onSchedule\(/.test(e.rhs) && e.name !== "notifyDeliveryConfirmationCompleted").map((e) => e.name).sort(),
     [...FIXED_PUBLIC, ...Object.keys(RECEPTION_KEY_EXPORTS)].sort());
+});
+
+test("改修E: 主催者モニターの閲覧(公開1本)は、接続元IP・閲覧URLのtoken単位のモニター用rate limitとSecretを必ず通る", () => {
+  assert.match(exportsInIndex.find((e) => e.name === "getConfirmedMonitorSummary").rhs,
+    /^publicCapabilityCallable\(limitedByMonitorToken\(MONITOR_LIMITS, monitorApi\.summary\), PUBLIC_SECRETS\);$/);
+  assert.match(index, /const MONITOR_LIMITS = \{ip: RATE_LIMIT_POLICIES\.monitorIp, target: RATE_LIMIT_POLICIES\.monitorTarget\};/);
+  const limiter = index.slice(index.indexOf("function limitedByMonitorToken("), index.indexOf("exports.getConfirmedMonitorSummary"));
+  assert.ok(limiter.indexOf("rateLimiter.check(limits.ip") > 0 && limiter.indexOf("rateLimiter.check(limits.target") > limiter.indexOf("rateLimiter.check(limits.ip"));
+  assert.ok(limiter.indexOf("rateLimiter.check(limits.target") < limiter.indexOf("return handler(context)"), "rate limitはハンドラより前");
+  // 閲覧のハンドラは読み取りだけ(書込み・メール送信を持たない)
+  const api = fs.readFileSync(path.join(FUNCTIONS_DIR, "confirmed", "monitor_api.js"), "utf8");
+  const summary = api.slice(api.indexOf("async function summary("), api.indexOf("async function report("));
+  assert.doesNotMatch(summary, /\.(set|update|create|delete)\(|runTransaction|sendMail|transport/);
 });
 
 test("Phase 4: 招待リンクの公開1本は、接続元IP・招待token単位のrate limitとrate limit用Secretを必ず通り、閲覧用の上限", () => {

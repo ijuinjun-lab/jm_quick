@@ -1044,6 +1044,33 @@ const {createParticipantSearchApi} = require("./confirmed/participant_search_api
 const participantSearchApi = createParticipantSearchApi({getDb: getFirestore, getAppBaseUrl: () => appBaseUrl.value(), generateQrPng, passApi});
 exports.searchConfirmedParticipants = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.search, {timeoutSeconds: 30});
 exports.getConfirmedParticipantCard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.card, {timeoutSeconds: 30});
+// 社内テスト参加者の指定(改修E・F・G。名簿・実績報告書・モニター・一斉メールの対象から除く目印)。イベント管理者以上。
+const {createTestParticipantsApi} = require("./confirmed/test_participants_api");
+const testParticipantsApi = createTestParticipantsApi({getDb: getFirestore, serverTimestamp});
+exports.getConfirmedTestParticipants = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testParticipantsApi.list, {timeoutSeconds: 30});
+exports.setConfirmedTestParticipant = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testParticipantsApi.set, {timeoutSeconds: 30});
+// 主催者向けリアルタイムモニター(改修E)。閲覧URLの発行・期限変更・無効化・公開終了と、主催者向け実績(集計のみ)はイベント管理者以上。
+// 閲覧(getConfirmedMonitorSummary)はログイン不要の公開入口: App Check必須・閲覧URLのtoken必須・接続元IPとtoken単位のrate limit。
+// 返すのは集計値だけ(個人情報なし)。公開終了・無効化・期限切れでは集計のための読み取りをしない。
+const {createMonitorApi} = require("./confirmed/monitor_api");
+const monitorApi = createMonitorApi({getDb: getFirestore, serverTimestamp});
+exports.getConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.getStatus, {timeoutSeconds: 30});
+exports.issueConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.issue, {timeoutSeconds: 30});
+exports.updateConfirmedMonitorLinkExpiry = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.updateExpiry, {timeoutSeconds: 30});
+exports.revokeConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.revoke, {timeoutSeconds: 30});
+exports.endConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.end, {timeoutSeconds: 30});
+exports.getConfirmedMonitorReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.report, {timeoutSeconds: 60});
+const MONITOR_LIMITS = {ip: RATE_LIMIT_POLICIES.monitorIp, target: RATE_LIMIT_POLICIES.monitorTarget};
+function limitedByMonitorToken(limits, handler) {
+  return async (context) => {
+    await rateLimiter.check(limits.ip, clientIpOf(context.request));
+    const data = context.data;
+    const token = data && typeof data === "object" && typeof data.token === "string" && data.token !== "" ? data.token.slice(0, 128) : null;
+    if (token) await rateLimiter.check(limits.target, token);
+    return handler(context);
+  };
+}
+exports.getConfirmedMonitorSummary = publicCapabilityCallable(limitedByMonitorToken(MONITOR_LIMITS, monitorApi.summary), PUBLIC_SECRETS);
 // Qualification changes use the existing event-manager authorization boundary.
 const {createQualificationChangeApi} = require("./confirmed/qualification_change_api");
 const qualificationChangeApi = createQualificationChangeApi({getDb: getFirestore, serverTimestamp});

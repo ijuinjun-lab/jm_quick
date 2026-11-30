@@ -47,6 +47,7 @@ class SearchHit {
     required this.programs,
     this.importSequence,
     this.hebelLabel,
+    this.isTestParticipant = false,
   });
 
   factory SearchHit.fromJson(Map<String, dynamic> json) {
@@ -60,6 +61,7 @@ class SearchHit {
       email: json['email'] as String? ?? '',
       importSequence: (json['importSequence'] as num?)?.toInt(),
       hebelLabel: hebel is Map ? hebel['label'] as String? : null,
+      isTestParticipant: json['isTestParticipant'] == true,
       programs: programs is List
           ? programs
                 .whereType<Map>()
@@ -79,6 +81,9 @@ class SearchHit {
   final int? importSequence;
   final String? hebelLabel;
   final List<SearchProgram> programs;
+
+  /// 社内テスト参加者(名簿・報告書・モニター・一斉メールの対象から除く)。
+  final bool isTestParticipant;
 
   bool get hasActiveQualification => programs.isNotEmpty;
   bool get allCheckedIn =>
@@ -108,6 +113,7 @@ class ParticipantCard {
     required this.email,
     required this.qrPayload,
     required this.qrPng,
+    this.isTestParticipant = false,
   });
 
   factory ParticipantCard.fromJson(Map<String, dynamic> json) =>
@@ -120,6 +126,7 @@ class ParticipantCard {
         email: json['email'] as String? ?? '',
         qrPayload: json['qrPayload'] as String? ?? '',
         qrPng: base64Decode(json['qrPngBase64'] as String? ?? ''),
+        isTestParticipant: json['isTestParticipant'] == true,
       );
 
   final String participantId;
@@ -132,6 +139,7 @@ class ParticipantCard {
   final String email;
   final String qrPayload;
   final Uint8List qrPng;
+  final bool isTestParticipant;
 }
 
 abstract class ParticipantSearchService {
@@ -139,6 +147,13 @@ abstract class ParticipantSearchService {
   Future<ParticipantCard> card({
     required String eventId,
     required String participantId,
+  });
+
+  /// 社内テスト参加者の指定・解除(イベント管理者以上。サーバーが検証する)。
+  Future<void> setTestParticipant({
+    required String eventId,
+    required String participantId,
+    required bool isTest,
   });
 }
 
@@ -186,6 +201,19 @@ class CallableParticipantSearchService implements ParticipantSearchService {
       'participantId': participantId,
     }),
   );
+
+  @override
+  Future<void> setTestParticipant({
+    required String eventId,
+    required String participantId,
+    required bool isTest,
+  }) async {
+    await _call('setConfirmedTestParticipant', {
+      'eventId': eventId,
+      'participantId': participantId,
+      'isTest': isTest,
+    });
+  }
 
   Future<Map<String, dynamic>> _call(
     String name,

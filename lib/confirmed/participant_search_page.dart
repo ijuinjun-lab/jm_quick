@@ -13,6 +13,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'access_role.dart';
 import 'access_service.dart';
 import 'assignment_pages.dart';
 import 'auth_client.dart';
@@ -41,8 +42,9 @@ class ParticipantSearchRoute extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final id = (eventId ?? '').trim();
-    Widget page() => ParticipantSearchPage(
+    Widget page({required bool canManageTests}) => ParticipantSearchPage(
       eventId: id,
+      canManageTests: canManageTests,
       service: CallableParticipantSearchService(authClient: authClient),
       receptionService: CallableReceptionService(authClient: authClient),
     );
@@ -55,13 +57,18 @@ class ParticipantSearchRoute extends StatelessWidget {
       authClient: authClient,
       accessService:
           accessService ?? CallableAccessService(authClient: authClient),
-      adminBuilder: (context, signOut) => id.isEmpty ? denied(signOut) : page(),
+      adminBuilder: (context, signOut) =>
+          id.isEmpty ? denied(signOut) : page(canManageTests: true),
       // 従来の全体staffはイベント単位の権限を持たない(サーバーも拒否する)。
       staffBuilder: (context, signOut) => denied(signOut),
-      eventScopedBuilder: (context, signOut, assignments) =>
-          id.isNotEmpty && assignments.any((a) => a.eventId == id)
-          ? page()
-          : denied(signOut),
+      eventScopedBuilder: (context, signOut, assignments) {
+        final mine = assignments.where((a) => a.eventId == id).toList();
+        if (id.isEmpty || mine.isEmpty) return denied(signOut);
+        // 社内テスト参加者の指定はイベント管理者だけ(サーバーもイベント管理者以上に限る)
+        return page(
+          canManageTests: mine.any((a) => a.role == EventRole.eventManager),
+        );
+      },
     );
   }
 }
@@ -72,10 +79,14 @@ class ParticipantSearchPage extends StatefulWidget {
     required this.eventId,
     required this.service,
     required this.receptionService,
+    this.canManageTests = false,
     this.debounce = const Duration(milliseconds: 250),
   });
 
   final String eventId;
+
+  /// 社内テスト参加者の指定・解除を表示する(イベント管理者以上)。
+  final bool canManageTests;
   final ParticipantSearchService service;
   final ReceptionService receptionService;
   final Duration debounce;
@@ -147,6 +158,7 @@ class _ParticipantSearchPageState extends State<ParticipantSearchPage> {
           participantId: hit.participantId,
           service: widget.service,
           receptionService: widget.receptionService,
+          canManageTests: widget.canManageTests,
         ),
       ),
     );
@@ -293,6 +305,14 @@ class _HitCard extends StatelessWidget {
                     label,
                     style: TextStyle(color: color, fontWeight: FontWeight.bold),
                   ),
+                  if (hit.isTestParticipant)
+                    const Text(
+                      '社内テスト',
+                      style: TextStyle(
+                        color: _warn,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -358,12 +378,14 @@ class ParticipantDetailPage extends StatefulWidget {
     required this.participantId,
     required this.service,
     required this.receptionService,
+    this.canManageTests = false,
   });
 
   final String eventId;
   final String participantId;
   final ParticipantSearchService service;
   final ReceptionService receptionService;
+  final bool canManageTests;
 
   @override
   State<ParticipantDetailPage> createState() => _ParticipantDetailPageState();
@@ -461,8 +483,44 @@ class _ParticipantDetailPageState extends State<ParticipantDetailPage> {
     );
   }
 
+  Future<void> _setTest(bool isTest) async {
+    try {
+      await widget.service.setTestParticipant(
+        eventId: widget.eventId,
+        participantId: widget.participantId,
+        isTest: isTest,
+      );
+      await _load();
+    } on ReceptionException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+
   Widget _detail(BuildContext context, ParticipantCard card) {
-    final header = _Header(card: card);
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Header(card: card),
+        if (card.isTestParticipant && !widget.canManageTests)
+          const Text(
+            '社内テスト参加者',
+            style: TextStyle(color: _warn, fontWeight: FontWeight.bold),
+          ),
+        if (widget.canManageTests)
+          SwitchListTile(
+            key: const Key('participant-test-switch'),
+            contentPadding: EdgeInsets.zero,
+            value: card.isTestParticipant,
+            onChanged: _loading ? null : _setTest,
+            title: const Text('社内テスト参加者として扱う'),
+            subtitle: const Text('名簿・実績報告書・主催者モニター・一斉メールの対象から除きます。受付はできます。'),
+          ),
+      ],
+    );
     final qr = _QrPanel(card: card, view: _latestView ?? card.view);
     final reception = ConfirmedReceptionPage(
       key: ValueKey('reception-$_generation'),

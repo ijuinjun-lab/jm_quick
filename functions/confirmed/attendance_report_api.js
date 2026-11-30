@@ -15,6 +15,7 @@ const {isConfirmedFlow} = require("../flow");
 const {displayPrograms, mailTimeText, talkTimeTextOf, programTimeText, toDate} = require("./mail_view_model");
 const {hebelResidenceView} = require("./hebel_residence");
 const {notificationTypeOf} = require("./notification_type");
+const {loadTestParticipantIds} = require("./test_participants_api");
 
 const EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 // 1回の応答に含める上限(取込の上限5,000行の数回分)。超える場合は分割せず、明示的に拒否する(一部だけの実績を作らない)。
@@ -74,6 +75,8 @@ function buildAttendanceReport({eventId, event, participants, batches, attendanc
       // 取込回の通知種別(項目の無い既存の取込回・取込回の無い参加者は通常当選)
       notificationType: notificationTypeOf(batch && batch.eventId === eventId ? batch : null),
       importRow: count(p.importRow),
+      // 申込番号(取込元の受付番号。名簿の基本項目。改修F)
+      sourceReference: p.sourceReference === undefined || p.sourceReference === null ? "" : String(p.sourceReference),
       name: text(p.name),
       kana: text(p.kana),
       email: text(p.email),
@@ -120,7 +123,9 @@ function createAttendanceReportApi({getDb}) {
       const snaps = await db.getAll(...batchIds.map((id) => db.collection("importBatches").doc(id)));
       snaps.forEach((snap, index) => batches.set(batchIds[index], snap.exists ? snap.data() : null));
     }
-    return buildAttendanceReport({eventId, event, participants, batches, attendances: attendanceSnap.docs.map((doc) => doc.data())});
+    const report = buildAttendanceReport({eventId, event, participants, batches, attendances: attendanceSnap.docs.map((doc) => doc.data())});
+    // 社内テスト参加者(名簿・実績報告書から除く。改修F)。指定が無ければ空。
+    return {...report, testParticipantIds: await loadTestParticipantIds(db, eventId)};
   }
   return {getReport};
 }

@@ -1,3 +1,6 @@
+import 'monitor_admin_page.dart';
+import 'monitor_service.dart';
+import 'report_export_page.dart';
 import 'delivery_confirmation_page.dart';
 import 'package:flutter/material.dart';
 
@@ -45,6 +48,8 @@ const List<String> eventConsoleFeatureLabels = [
   '参加者検索・QR表示',
   '受付状況一覧',
   '最終実績Excel出力',
+  '名簿・実績報告書(Excel)',
+  '主催者モニター',
 ];
 
 /// 受付スタッフに見せる機能(受付系だけ)。
@@ -75,9 +80,11 @@ class ConfirmedConsolePage extends StatelessWidget {
     ReceptionStaffKeyIssuer? receptionStaffKeyIssuer,
     AttendanceReportService? attendanceReportService,
     EventSettingsService? eventSettingsService,
+    MonitorAdminService? monitorAdminService,
     this.initialEventId,
   }) : authClient = authClient ?? FirebaseAuthClient(),
        _eventSettingsService = eventSettingsService,
+       _monitorAdminService = monitorAdminService,
        _receptionStaffKeyIssuer = receptionStaffKeyIssuer,
        _attendanceReportService = attendanceReportService,
        _accessService = accessService,
@@ -111,6 +118,7 @@ class ConfirmedConsolePage extends StatelessWidget {
 
   // イベント設定(getConfirmedEventSettings / updateConfirmedEventSettings。イベント管理者以上)。
   final EventSettingsService? _eventSettingsService;
+  final MonitorAdminService? _monitorAdminService;
 
   /// URLの`?eventId=…`(イベント一覧からの選択・イベント作成直後に渡される)。利用者が入力する欄は無い。
   final String? initialEventId;
@@ -150,6 +158,9 @@ class ConfirmedConsolePage extends StatelessWidget {
     eventSettingsService:
         _eventSettingsService ??
         CallableEventSettingsService(authClient: authClient),
+    monitorAdminService:
+        _monitorAdminService ??
+        CallableMonitorAdminService(authClient: authClient),
   );
 
   @override
@@ -391,6 +402,7 @@ class _EventConsole extends StatefulWidget {
     required this.receptionStaffKeyIssuer,
     required this.attendanceReportService,
     required this.eventSettingsService,
+    required this.monitorAdminService,
     required this.viewerLabel,
   });
   final String eventId;
@@ -404,6 +416,7 @@ class _EventConsole extends StatefulWidget {
   final ReceptionStaffKeyIssuer receptionStaffKeyIssuer;
   final AttendanceReportService attendanceReportService;
   final EventSettingsService eventSettingsService;
+  final MonitorAdminService monitorAdminService;
 
   /// ログイン中のroleの名前(システム管理者・イベント管理者)。
   final String viewerLabel;
@@ -555,6 +568,27 @@ class _EventConsoleState extends State<_EventConsole> {
                     ),
                   ),
                 ),
+                // 改修F: 名簿①〜③・報告書④⑤(イベント管理者以上。読み取りのみ)
+                '名簿・実績報告書(Excel)': () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ReportExportPage(
+                      eventId: id,
+                      eventName: event!.eventName,
+                      reportService: widget.attendanceReportService,
+                      monitorService: widget.monitorAdminService,
+                    ),
+                  ),
+                ),
+                // 改修E: 主催者向けモニター(閲覧URL・QRの発行、期限、無効化、公開終了)
+                '主催者モニター': () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MonitorAdminPage(
+                      eventId: id,
+                      eventName: event!.eventName,
+                      service: widget.monitorAdminService,
+                    ),
+                  ),
+                ),
                 '当選メール設定': () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => WinnerMailPage(
@@ -577,6 +611,8 @@ class _EventConsoleState extends State<_EventConsole> {
                 '参加者検索・QR表示': '氏名などで参加者を探し、発行済みのQRを表示する。QRなしでこの端末から受付もできる',
                 '受付状況一覧': '受付状況(全体・プログラム別・時間帯別・参加者)を確認します。閲覧のみです。',
                 '最終実績Excel出力': '参加者・受付結果をExcelで出力します。データは変更されません。',
+                '名簿・実績報告書(Excel)': 'プログラム別・全実来場者・未来場者の名簿と、実績報告書をExcelで出力します',
+                '主催者モニター': '主催者がログインせずに来場状況を見られる閲覧URL・QRの発行と公開終了',
               },
             ),
         ],

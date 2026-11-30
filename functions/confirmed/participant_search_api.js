@@ -17,6 +17,7 @@ const {isConfirmedFlow} = require("../flow");
 const {buildAttendanceReport, MAX_REPORT_PARTICIPANTS, MAX_REPORT_ATTENDANCES} = require("./attendance_report_api");
 const {receptionQrPayload} = require("./pass_urls");
 const {isValidParticipantId} = require("../programs");
+const {loadTestParticipantIds} = require("./test_participants_api");
 
 const EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_QUERY_LENGTH = 100;
@@ -66,6 +67,7 @@ function createParticipantSearchApi({getDb, getAppBaseUrl, generateQrPng, passAp
     // 受付状況一覧・最終実績Excelと同じ組み立て(資格・時間・受付状態の解釈を一致させる)。
     const report = buildAttendanceReport({eventId, event, participants, batches, attendances: attendanceSnap.docs.map((d) => d.data())});
     const programNames = new Map(report.programs.map((p) => [p.programId, p.name]));
+    const testIds = new Set(await loadTestParticipantIds(db, eventId)); // 社内テスト参加者の目印(表示だけ。検索対象からは除かない)
     const sourceRefs = new Map(participants.map(({id, data}) => [id, data.sourceReference == null ? "" : String(data.sourceReference)]));
     // 受付の対象になり得る参加者だけ(有効・取込が確定済み)。有効な資格が無い人(全取消)も、案内のため候補に残す。
     return report.participants
@@ -81,6 +83,7 @@ function createParticipantSearchApi({getDb, getAppBaseUrl, generateQrPng, passAp
             email: row.email,
             importSequence: row.importSequence,
             importRow: row.importRow,
+            ...(testIds.has(row.participantId) ? {isTestParticipant: true} : {}),
             ...(row.hebelResidence ? {hebelResidence: row.hebelResidence} : {}),
             programs: row.programs
               .filter((p) => p.entitlementStatus !== "revoked")
@@ -135,7 +138,10 @@ function createParticipantSearchApi({getDb, getAppBaseUrl, generateQrPng, passAp
       data: {eventId: input.eventId, participantId: input.participantId, publicId: participant.publicId}});
     const ids = {appBaseUrl: getAppBaseUrl(), eventId: input.eventId, participantId: input.participantId, publicId: participant.publicId};
     const qrPayload = receptionQrPayload(ids); // 発行済みのQRと同じ文字列(新しく発行しない)
-    const png = await generateQrPng(qrPayload); // 当選メールと同じ画像
+    const [png, testIds] = await Promise.all([
+      generateQrPng(qrPayload), // 当選メールと同じ画像
+      loadTestParticipantIds(db, input.eventId),
+    ]);
     return {
       ...view,
       participantId: input.participantId,
@@ -145,6 +151,7 @@ function createParticipantSearchApi({getDb, getAppBaseUrl, generateQrPng, passAp
       email: typeof participant.email === "string" ? participant.email : "",
       qrPayload,
       qrPngBase64: Buffer.from(png).toString("base64"),
+      isTestParticipant: testIds.includes(input.participantId),
     };
   }
 

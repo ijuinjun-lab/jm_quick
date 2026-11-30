@@ -9,6 +9,7 @@ import 'confirmed/console_page.dart';
 import 'confirmed/event_create_page.dart';
 import 'confirmed/import_page.dart';
 import 'confirmed/invitation_page.dart';
+import 'confirmed/monitor_page.dart';
 import 'confirmed/participant_search_page.dart';
 import 'confirmed/pass_page.dart';
 import 'confirmed/pass_service.dart';
@@ -105,6 +106,8 @@ Widget resolveRoute(Uri uri) => switch (uri.path) {
   // 受付用QRをスマートフォンのカメラで読み取る入口(staff/admin専用)。
   // 読み取った文字列は /reception と同じReceptionRoutePageへそのまま渡す(受付ロジックは複製しない)。
   // eventIdは任意(イベント選択後の管理画面「受付」から渡される。内部的な引き継ぎのみ)。
+  // 主催者向けモニターの閲覧(改修E。ログイン不要・閲覧専用)。tokenはURLのフラグメント(#以降)にだけあり、サーバーのログに残らない。
+  '/m' => MonitorPage(token: Uri.base.fragment),
   // 参加者検索・正式QR表示・QRなし直接受付(改修B・C。対象イベントの受付スタッフ以上)。
   '/console/participants' => ParticipantSearchRoute(
     eventId: uri.queryParameters['eventId'],
@@ -185,7 +188,10 @@ class _LegacyAdminRedirectState extends State<LegacyAdminRedirect> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // 起動時の途中のルート(画面の下に積まれたもの)はURLを変えない。表示中のルートだけが置き換える。
       if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
-      SystemNavigator.routeInformationUpdated(uri: widget.target, replace: true);
+      SystemNavigator.routeInformationUpdated(
+        uri: widget.target,
+        replace: true,
+      );
     });
   }
 

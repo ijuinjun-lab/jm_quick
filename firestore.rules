@@ -112,6 +112,13 @@ service cloud.firestore {
     match /applicationLinks/{linkId} { allow read, write: if false; }
     match /qualificationGrants/{grantId} { allow read, write: if false; }
 
+    // 改修E・F: 主催者モニターの閲覧URL(token)と、社内テスト参加者の指定。Admin SDK(Functions)だけが読み書きする。
+    match /monitorLinks/{linkId} { allow read, write: if false; }
+    match /eventTestParticipants/{eventId} {
+      allow read, write: if false;
+      match /history/{historyId} { allow read, write: if false; }
+    }
+
     match /rateLimits/{documentId} {
       allow read, write: if false;
     }

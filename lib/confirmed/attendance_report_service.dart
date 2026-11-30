@@ -14,6 +14,7 @@ class AttendanceReport {
     required this.eventName,
     required this.programs,
     required this.participants,
+    this.testParticipantIds = const [],
   });
 
   factory AttendanceReport.fromJson(Map<String, dynamic> json) {
@@ -39,8 +40,16 @@ class AttendanceReport {
         for (final p in maps(json['participants']))
           AttendanceReportParticipant.fromJson(p),
       ],
+      testParticipantIds: [
+        if (json['testParticipantIds'] is List)
+          for (final id in json['testParticipantIds'] as List)
+            if (id is String) id,
+      ],
     );
   }
+
+  /// 社内テスト参加者(名簿・実績報告書・モニター・一斉メールの対象から除く。改修F)。
+  final List<String> testParticipantIds;
 
   final String eventId;
   final String eventName;
@@ -77,6 +86,7 @@ class AttendanceReportParticipant {
     this.hebelCategory,
     this.hebelLabel,
     this.hebelRawValue,
+    this.sourceReference = '',
   });
 
   factory AttendanceReportParticipant.fromJson(Map<String, dynamic> json) {
@@ -98,6 +108,7 @@ class AttendanceReportParticipant {
       hebelCategory: hebel?['category'] as String?,
       hebelLabel: hebel?['label'] as String?,
       hebelRawValue: hebel?['rawValue'] as String?,
+      sourceReference: json['sourceReference'] as String? ?? '',
       programs: programs is List
           ? [
               for (final p in programs)
@@ -109,6 +120,9 @@ class AttendanceReportParticipant {
   }
 
   final String participantId;
+
+  /// 申込番号(取込元の受付番号。無ければ空)。
+  final String sourceReference;
 
   /// 取込回(第n回のn)。取込回の無い参加者はnull。
   final int? importSequence;

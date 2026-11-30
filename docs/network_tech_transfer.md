@@ -118,3 +118,26 @@ Firestoreの1回の通信ごとに150msの遅延を加え、改修前後を同�
 - 対策：`functions/confirmed/transaction_retry.js`の`runTransactionWithRetry`（ABORTEDと上記エラーだけを最大5回やり直す。業務上の拒否はやり直さない）。transactionは確定していないので、やり直しは安全
 - 予防：transaction内の読み取りは、可能な限り`tx.getAll`の1回にまとめる
 - NETWORKでも、transaction内で`Promise.all`による並列読み取りをしている箇所は、同じ対策の対象
+
+---
+
+## 5. ログイン不要の閲覧専用モニター（集計のみ）
+
+- 構成：閲覧URLのtokenは256bit乱数をURLのフラグメント（`#`以降）に置き、サーバーには `sha256(token)` を文書IDとして保存する。公開入口はApp Check必須、IPとtokenでrate limitをかける
+- 費用と負荷の抑制
+  - 集計結果をイベントごとに30秒、インスタンス内で共有する。同時の取得は1つのPromiseを共有し、失敗時は直前の値を「更新できていない」として返す
+  - 画面は前回の取得が終わってから次を予約し、非表示の間は取得しない
+  - 読み取りは`select()`で必要な項目だけにする（個人情報を読まない）
+- 公開終了：リンク文書だけを読んで終了の案内を返す。集計の読み取りは0
+- 検証の方法：Firestoreへのクエリ回数をProxyで数え、「同時50件で1回」「終了後は0回」をテストで固定する（`functions/test/monitor.emulator.test.js`）
+- 集計関数（`monitor_aggregate.js`）は純粋関数なので、NETWORKのデータ構造へ入力を合わせれば、そのまま使える
+- 属性は定義の配列（キー・表示名・分類関数）で追加できる
+
+## 6. Excel出力（ブラウザ上で作成）
+
+- `lib/confirmed/xlsx_workbook.dart`：依存は`archive`パッケージだけで、複数シート・印刷設定（印刷範囲・印刷タイトル・横幅1ページ）・見出しの書式に対応する
+- シート名の安全化 `safeSheetName`：半角・全角の`: \ / ? * [ ]`を除き、31文字・重複・Historyに対応する。時刻は「10時30分」にする
+- Excel本体での確認手順（Mac）
+  1. `open -a "Microsoft Excel" file.xlsx` で開く。AppleScriptで直接開くと、サンドボックスのアクセス許可ダイアログで止まる
+  2. `System Events` でExcelのウィンドウを調べ、subroleが`AXDialog`のウィンドウがあれば修復警告とみなす
+  3. 必ず対照として、壊したファイル（シート名に半角コロン）で修復ダイアログが出ることを確かめてから判定する

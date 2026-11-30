@@ -20,6 +20,10 @@ const RATE_LIMIT_POLICIES = Object.freeze({
   // (メール乱用の防止は、宛先単位(3回/日)・イベント単位(500件)・App Check・重複防止も担う)
   walkInIp: Object.freeze({name: "walkInIp", scope: "ip", windowMs: HOUR, limit: 200, onError: "closed"}),
   walkInTarget: Object.freeze({name: "walkInTarget", scope: "target", windowMs: DAY, limit: 3, onError: "closed"}),
+  // 主催者向けモニター(閲覧専用・集計値だけ)。会場の共有Wi-Fiから複数の主催者が30秒ごとに閲覧するため、閲覧用より緩い。
+  // 集計の読み取りはサーバーの30秒キャッシュで閲覧者数に比例しない(上限は濫用の歯止め)。
+  monitorIp: Object.freeze({name: "monitorIp", scope: "ip", windowMs: MINUTE, limit: 240, onError: "open"}),
+  monitorTarget: Object.freeze({name: "monitorTarget", scope: "target", windowMs: MINUTE, limit: 600, onError: "open"}),
 });
 
 // 1つのイベントに対する、当日参加登録(walk-in)として作れる件数の上限(通常の事前登録の参加者は数えない)
