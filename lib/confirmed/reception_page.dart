@@ -55,8 +55,20 @@ class ConfirmedReceptionPage extends StatefulWidget {
     this.signOut,
     this.adminService,
     this.onScanNext,
+    this.initialView,
+    this.embedded = false,
+    this.onViewChanged,
   });
+
+  /// 表示内容(受付状態)が変わったとき(読み込み・受付・訂正・取消の後)に呼ぶ。参加者検索の詳細でQR側の表示を合わせるため。
+  final ValueChanged<ReceptionView>? onViewChanged;
   final ReceptionService service;
+
+  /// 取得済みの表示内容(参加者検索から開いた場合)。指定があれば最初の読み込みを省く(通信を1回減らす)。
+  final ReceptionView? initialView;
+
+  /// 他の画面(参加者検索の詳細)の中に組み込む。trueなら画面の枠(AppBar)を作らず、内容だけを返す。
+  final bool embedded;
 
   /// 受付後の「人数を訂正」「受付を取り消す」(adminだけ)。null(staff)なら、これらの操作は描画しない。
   /// 認可はサーバーが必ず検証する(この画面での非表示だけに依存しない)。
@@ -85,7 +97,13 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
   @override
   void initState() {
     super.initState();
-    _load();
+    final initial = widget.initialView;
+    if (initial != null) {
+      view = initial;
+      loading = false;
+    } else {
+      _load();
+    }
   }
 
   Future<void> _load() async {
@@ -116,6 +134,18 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
       }
     } finally {
       if (mounted) setState(() => loading = false);
+    }
+  }
+
+  ReceptionView? _notifiedView;
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    final current = view;
+    if (current != null && !identical(current, _notifiedView)) {
+      _notifiedView = current;
+      widget.onViewChanged?.call(current);
     }
   }
 
@@ -428,7 +458,8 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
 
   @override
   Widget build(BuildContext context) {
-    return PageFrame(title: '受付', child: _content());
+    final content = _content();
+    return widget.embedded ? content : PageFrame(title: '受付', child: content);
   }
 
   Widget _content() => Column(

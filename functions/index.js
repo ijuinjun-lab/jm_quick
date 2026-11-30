@@ -1037,6 +1037,13 @@ exports.checkInConfirmedProgram = confirmedEventCallable("eventStaff", EVENT_SCO
 // 受付後の訂正・取消(Phase 1B: 対象イベントのstaff以上に開放。他イベントは不可)。受付状態の正本はprogramAttendancesのまま。実変更ごとにhistoryを1件追記する。
 exports.correctConfirmedProgramAttendance = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, passApi.correct);
 exports.cancelConfirmedProgramCheckIn = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, passApi.cancel);
+// 参加者検索・正式QR表示(改修B)。対象イベントの受付スタッフ以上(受付・訂正・取消と同じ範囲)。読み取り専用。
+// 受付キー端末(アカウントなし)からは使えない。QRは新しく発行せず、当選メールと同じ文字列・画像を返す。
+// QRなしの直接受付(改修C)は、cardのparticipantId・publicIdで既存の受付API(上の4本)を呼ぶ(二重受付防止・履歴は共通)。
+const {createParticipantSearchApi} = require("./confirmed/participant_search_api");
+const participantSearchApi = createParticipantSearchApi({getDb: getFirestore, getAppBaseUrl: () => appBaseUrl.value(), generateQrPng, passApi});
+exports.searchConfirmedParticipants = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.search, {timeoutSeconds: 30});
+exports.getConfirmedParticipantCard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.card, {timeoutSeconds: 30});
 // Qualification changes use the existing event-manager authorization boundary.
 const {createQualificationChangeApi} = require("./confirmed/qualification_change_api");
 const qualificationChangeApi = createQualificationChangeApi({getDb: getFirestore, serverTimestamp});

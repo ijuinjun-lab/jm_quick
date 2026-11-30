@@ -9,6 +9,7 @@ import 'confirmed/console_page.dart';
 import 'confirmed/event_create_page.dart';
 import 'confirmed/import_page.dart';
 import 'confirmed/invitation_page.dart';
+import 'confirmed/participant_search_page.dart';
 import 'confirmed/pass_page.dart';
 import 'confirmed/pass_service.dart';
 import 'confirmed/qr_scanner_page.dart';
@@ -104,6 +105,10 @@ Widget resolveRoute(Uri uri) => switch (uri.path) {
   // 受付用QRをスマートフォンのカメラで読み取る入口(staff/admin専用)。
   // 読み取った文字列は /reception と同じReceptionRoutePageへそのまま渡す(受付ロジックは複製しない)。
   // eventIdは任意(イベント選択後の管理画面「受付」から渡される。内部的な引き継ぎのみ)。
+  // 参加者検索・正式QR表示・QRなし直接受付(改修B・C。対象イベントの受付スタッフ以上)。
+  '/console/participants' => ParticipantSearchRoute(
+    eventId: uri.queryParameters['eventId'],
+  ),
   '/console/scan' => ConfirmedScanReceptionRoute(
     eventId: uri.queryParameters['eventId'],
   ),

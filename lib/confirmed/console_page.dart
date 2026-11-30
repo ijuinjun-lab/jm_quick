@@ -42,6 +42,7 @@ const List<String> eventConsoleFeatureLabels = [
   '配信確認先',
   'スタッフ管理',
   '受付',
+  '参加者検索・QR表示',
   '受付状況一覧',
   '最終実績Excel出力',
 ];
@@ -502,6 +503,10 @@ class _EventConsoleState extends State<_EventConsole> {
                     ),
                   ),
                 ),
+                // 参加者検索・正式QR表示・QRなし直接受付(改修B・C)
+                '参加者検索・QR表示': () => Navigator.of(context).pushNamed(
+                  '/console/participants?eventId=${Uri.encodeQueryComponent(id)}',
+                ),
                 '配信確認先': () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => DeliveryConfirmationPage(eventId: id),
@@ -569,6 +574,7 @@ class _EventConsoleState extends State<_EventConsole> {
                 '一斉メール送信': '件名・本文・宛先確認・送信履歴',
                 'スタッフ管理': 'このイベントの受付スタッフを追加・解除する',
                 '受付': '受付スタッフ用QRを表示する(受付スタッフがスマホで読み取って受付する)',
+                '参加者検索・QR表示': '氏名などで参加者を探し、発行済みのQRを表示する。QRなしでこの端末から受付もできる',
                 '受付状況一覧': '受付状況(全体・プログラム別・時間帯別・参加者)を確認します。閲覧のみです。',
                 '最終実績Excel出力': '参加者・受付結果をExcelで出力します。データは変更されません。',
               },
@@ -869,6 +875,15 @@ class _StaffEventHome extends StatelessWidget {
                 issuer: receptionStaffKeyIssuer,
               ),
             ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        _MenuCard(
+          label: '参加者検索・QR表示',
+          icon: Icons.person_search,
+          description: '氏名などで参加者を探し、QRを表示する(QRなしの受付もできる)',
+          onTap: () => Navigator.of(context).pushNamed(
+            '/console/participants?eventId=${Uri.encodeQueryComponent(event.eventId)}',
           ),
         ),
         if (hasOthers) ...[
