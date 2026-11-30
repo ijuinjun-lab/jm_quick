@@ -16,6 +16,7 @@ const {displayPrograms, mailTimeText, talkTimeTextOf, programTimeText, toDate} =
 const {hebelResidenceView} = require("./hebel_residence");
 const {notificationTypeOf} = require("./notification_type");
 const {loadTestParticipantIds} = require("./test_participants_api");
+const {testCandidateReasons} = require("./broadcast_message");
 
 const EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 // 1回の応答に含める上限(取込の上限5,000行の数回分)。超える場合は分割せず、明示的に拒否する(一部だけの実績を作らない)。
@@ -125,7 +126,14 @@ function createAttendanceReportApi({getDb}) {
     }
     const report = buildAttendanceReport({eventId, event, participants, batches, attendances: attendanceSnap.docs.map((doc) => doc.data())});
     // 社内テスト参加者(名簿・実績報告書から除く。改修F)。指定が無ければ空。
-    return {...report, testParticipantIds: await loadTestParticipantIds(db, eventId)};
+    const testParticipantIds = await loadTestParticipantIds(db, eventId);
+    // テストの可能性がある申込(表示のための目安。自動では除外しない)。テスト参加者を登録していない過去のイベントで、
+    // 名簿・報告書にテストが混ざることに気付けるようにする(一斉メール画面と同じ判定)。
+    const registered = new Set(testParticipantIds);
+    const testCandidateIds = participants
+      .filter((p) => !registered.has(p.id) && testCandidateReasons(p.data, batches.get(p.data.importBatchId)).some((r) => r !== "申込番号なし"))
+      .map((p) => p.id);
+    return {...report, testParticipantIds, testCandidateIds};
   }
   return {getReport};
 }

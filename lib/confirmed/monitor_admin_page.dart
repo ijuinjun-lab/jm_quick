@@ -151,7 +151,8 @@ class _MonitorAdminPageState extends State<MonitorAdminPage> {
           ),
           const SizedBox(height: 6),
           const Text(
-            '主催者がログインせずに来場状況(集計値だけ)を見られる閲覧専用ページです。30秒ごとに自動で更新されます。個人情報は表示されません。',
+            '主催者がログインせずに来場状況(集計値だけ)を見られる閲覧専用ページです。30秒ごとに自動で更新されます。個人情報は表示されません。'
+            '社内テスト参加者は、「参加者検索・QR表示」で指定したものだけが集計から除かれます。',
             style: TextStyle(color: _muted),
           ),
           const SizedBox(height: 16),

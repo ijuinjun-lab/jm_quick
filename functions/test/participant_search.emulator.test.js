@@ -139,6 +139,13 @@ describe("参加者検索・正式QR表示・直接受付(Emulator + 実Admin SD
     assert.equal(await codeOf(search(null, {eventId: "event1", query: "佐藤"})), "unauthenticated");
     // 自分のイベントを指定して、他イベントの参加者のQRを取ろうとしても拒否される
     assert.equal(await codeOf(card("u-staff2", {eventId: "event2", participantId: hit.participantId})), "participant-unavailable");
+    // 自分のイベント(event2)を検索しても、別イベント(event1)の参加者は出てこない
+    assert.equal((await search("u-staff2", {eventId: "event2", query: "佐藤"})).total, 0);
+    assert.equal((await search("u-staff2", {eventId: "event2", query: "example.invalid"})).total, 0);
+    // 受付API側も、別イベントのIDの組み合わせでは受付できない(既存の境界)
+    const c = await card("u-admin", {eventId: "event1", participantId: hit.participantId});
+    assert.equal(await codeOf(checkIn("u-staff2", {eventId: "event1", participantId: c.participantId, publicId: c.publicId, programId: "alpha", attendedCount: 1})), "permission-denied");
+    assert.equal(await codeOf(checkIn("u-staff2", {eventId: "event2", participantId: c.participantId, publicId: c.publicId, programId: "alpha", attendedCount: 1})), "event-mismatch");
     for (const extra of [{role: "admin"}, {publicId: "pub_x"}]) {
       assert.equal(await codeOf(search("u-staff", {eventId: "event1", query: "佐藤", ...extra})), "unknown-key");
     }

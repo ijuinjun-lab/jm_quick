@@ -15,6 +15,7 @@ class AttendanceReport {
     required this.programs,
     required this.participants,
     this.testParticipantIds = const [],
+    this.testCandidateIds = const [],
   });
 
   factory AttendanceReport.fromJson(Map<String, dynamic> json) {
@@ -45,11 +46,19 @@ class AttendanceReport {
           for (final id in json['testParticipantIds'] as List)
             if (id is String) id,
       ],
+      testCandidateIds: [
+        if (json['testCandidateIds'] is List)
+          for (final id in json['testCandidateIds'] as List)
+            if (id is String) id,
+      ],
     );
   }
 
   /// 社内テスト参加者(名簿・実績報告書・モニター・一斉メールの対象から除く。改修F)。
   final List<String> testParticipantIds;
+
+  /// 社内テストの可能性がある申込(目安。自動では除外しない)。未登録のまま名簿・報告書を作る前に気付けるようにする。
+  final List<String> testCandidateIds;
 
   final String eventId;
   final String eventName;

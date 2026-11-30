@@ -126,6 +126,12 @@ describe("主催者向けモニター・社内テスト参加者(Emulator + 実A
     assert.deepEqual(report.testParticipantIds, [people[2].participantId]);
     assert.ok(report.participants.every((p) => typeof p.sourceReference === "string"));
     assert.equal(await codeOf(manager.setTest("u-mgr", {eventId: "event1", participantId: "other-000001", isTest: true})), "participant-not-in-event");
+    // テストの可能性がある申込の目安(自動では除外しない)。登録済みのテスト参加者は目安に含めない
+    await db.collection("participants").doc(people[0].participantId).update({name: "テスト 太郎"});
+    const hinted = await createAttendanceReportApi({getDb: () => db}).getReport({data: {eventId: "event1"}});
+    assert.ok(hinted.testCandidateIds.includes(people[0].participantId));
+    assert.equal(hinted.testCandidateIds.includes(people[2].participantId), false);
+    assert.equal(hinted.participants.length, 3, "目安があっても最終実績から除かない");
   });
 
   test("期限切れ・無効化・公開終了では集計のための読み取りをしない。公開終了は同じURLで終了の案内だけを返す", async () => {

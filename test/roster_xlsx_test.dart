@@ -96,6 +96,7 @@ void _write(String name, List<int> bytes) {
 }
 
 void main() {
+  _reconcileWithConfirmed();
   group('シート名(Excelで修復警告が出ない名前)', () {
     test('半角・全角の : \\ / ? * [ ] を除き、31文字以内・重複なし・History不可', () {
       final used = <String>{};
@@ -241,4 +242,52 @@ void main() {
       );
     });
   });
+}
+
+// 確定データとの照合用(読み取り専用の取得済みデータだけを使う)。環境変数 REPORT_JSON と XLSX_OUT を指定したときだけ動く。
+// 出力は個人情報を含むため、Git管理外のフォルダを指定すること。
+void _reconcileWithConfirmed() {
+  final input = Platform.environment['REPORT_JSON'];
+  final out = Platform.environment['XLSX_OUT'];
+  test(
+    '確定データから①〜④を作る(照合用)',
+    () {
+      final report = AttendanceReport.fromJson(
+        jsonDecode(File(input!).readAsStringSync()) as Map<String, dynamic>,
+      );
+      final data = RosterData.from(report);
+      final now = DateTime.utc(2026, 11, 29, 8);
+      File(
+        '$out/new_1_program.xlsx',
+      ).writeAsBytesSync(buildProgramAttendeeRoster(data, now));
+      File(
+        '$out/new_2_all.xlsx',
+      ).writeAsBytesSync(buildAllAttendeeRoster(data, now));
+      File(
+        '$out/new_3_absent.xlsx',
+      ).writeAsBytesSync(buildAbsenteeRoster(data, now));
+      File(
+        '$out/new_4_final.xlsx',
+      ).writeAsBytesSync(buildFinalAttendanceReport(data, now));
+      File('$out/new_ids.json').writeAsStringSync(
+        jsonEncode({
+          'attendees': [
+            for (final p in data.attendees) p.participant.participantId,
+          ],
+          'absentees': [
+            for (final p in data.absentees) p.participant.participantId,
+          ],
+          'attendedTotal': data.people.fold<int>(
+            0,
+            (n, p) => n + p.attendedTotal,
+          ),
+          'excludedTests': data.excludedTests,
+          'excludedOther': data.excludedOther,
+        }),
+      );
+    },
+    skip: input == null || out == null
+        ? 'REPORT_JSON・XLSX_OUTの指定がないため省略'
+        : false,
+  );
 }

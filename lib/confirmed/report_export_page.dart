@@ -150,6 +150,19 @@ class _ReportExportPageState extends State<ReportExportPage> {
                 ),
               ),
             ),
+            if (data.report.testCandidateIds.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  '社内テストの可能性がある申込が${data.report.testCandidateIds.length}件あります(氏名・申込番号などからの目安。自動では除外しません)。'
+                  '社内テストの場合は、「参加者検索・QR表示」で「社内テスト参加者として扱う」を指定してから出力してください。',
+                  key: const Key('report-export-test-candidates'),
+                  style: const TextStyle(
+                    color: Color(0xffb54708),
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
             const SizedBox(height: 16),
             const Text(
               '個人情報を含む名簿',
