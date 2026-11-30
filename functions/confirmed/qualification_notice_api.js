@@ -6,6 +6,8 @@ const {mappingFor} = require('./participation_types');
 const {ApiError} = require('./api_error');
 const {receptionQrPayload, webPassUrl, QR_CONTENT_ID} = require('./pass_urls');
 const {createQualificationChangeApi} = require('./qualification_change_api');
+// 競合で閉じられたトランザクション(並行読み取り中の中断)だけをやり直す(transaction_retry.js)。
+const {retryTransaction} = require('./transaction_retry');
 const stamp = v => v?.toDate?.().toISOString() || v || null;
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const escape = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -47,7 +49,7 @@ function createQualificationNoticeApi(deps) {
   }
   async function preview({data:d}) {
     validate(d); const db = getDb();
-    const {c, old} = await db.runTransaction(async tx => {
+    const {c, old} = await retryTransaction(db, async tx => {
       const c = await compose(db,tx,d);
       const old = await tx.get(db.collection('qualificationNotices').doc(hash([d.eventId,d.participantId,d.operationId])));
       return {c,old:old.data()};
@@ -61,7 +63,7 @@ function createQualificationNoticeApi(deps) {
     const transport = getTransport();
     if (!(await transport.capabilities()).ok) fail('transport-not-ready');
     const claimId = randomUUID();
-    const c = await db.runTransaction(async tx => {
+    const c = await retryTransaction(db, async tx => {
       const old = await tx.get(ref), previous = old.data(), expected = d.expectedAttempt ?? 0;
       const n = countOf(previous);
       // A repeated request never creates a fresh attempt, even if the previous
@@ -91,7 +93,7 @@ function createQualificationNoticeApi(deps) {
       if (heartbeatRunning) return;
       heartbeatRunning = true;
       try {
-        await db.runTransaction(async tx => {
+        await retryTransaction(db, async tx => {
           const v = (await tx.get(ref)).data();
           if (owned(v)) tx.update(ref,{leaseUntil:new Date(now()+leaseMs)});
         });
@@ -102,7 +104,7 @@ function createQualificationNoticeApi(deps) {
     let result, dispatchStarted = false;
     try {
       const png = c.hasActive ? await generateQrPng(c.qrPayload) : null;
-      const dispatch = await db.runTransaction(async tx => {
+      const dispatch = await retryTransaction(db, async tx => {
         const v = (await tx.get(ref)).data();
         if (!owned(v)) return false;
         const update = {dispatchStartedAt:serverTimestamp(),leaseUntil:new Date(now()+leaseMs)};
@@ -116,7 +118,7 @@ function createQualificationNoticeApi(deps) {
       }
     } catch (_) { result = {outcome:dispatchStarted ? 'unknown' : 'failed'}; }
     finally { clearInterval(timer); }
-    return db.runTransaction(async tx => {
+    return retryTransaction(db, async tx => {
       const v = (await tx.get(ref)).data();
       if (v.status !== 'sending' || v.claimId !== claimId) return {status:v.status,attemptCount:countOf(v)};
       const status = owned(v) && ['sent','failed','unknown'].includes(result?.outcome) ? result.outcome : 'unknown';

@@ -100,27 +100,10 @@ function countsOf(items) {
 }
 
 // 取込のトランザクション(batch作成・各行の書込み・committedへの更新)を、競合で中断された場合だけやり直す
-// (トランザクションは確定していないので書込みは残らない。各トランザクションは冪等)。
-// Admin SDKはABORTEDを自動で再試行するが、競合で閉じられたトランザクションへの読み取りが「Transaction is invalid or closed」
-// (INVALID_ARGUMENT)になる場合は再試行しない。やり直すと、作成の条件(guard)は最新の状態で判定し直される。
-const TRANSIENT_ATTEMPTS = 5;
-const isTransientTransactionError = (error) => Boolean(error) && error.isApiError !== true &&
-  (error.code === 10 || (error.code === 3 && /Transaction is invalid or closed/i.test(String(error.message))));
-
-async function runTransactionWithRetry(db, fn, alreadyApplied) {
-  for (let attempt = 1; ; attempt += 1) {
-    // Immutable audit rows prove that the atomic row write already succeeded.
-    // Check outside the write transaction, including after a lock timeout, so
-    // duplicate requests do not keep taking locks while the batch is finishing.
-    if (alreadyApplied && await alreadyApplied()) return;
-    try {
-      return await db.runTransaction(fn);
-    } catch (error) {
-      if (attempt >= TRANSIENT_ATTEMPTS || !isTransientTransactionError(error)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
-    }
-  }
-}
+// (トランザクションは確定していないので書込みは残らない。各トランザクションは冪等)。判定は transaction_retry.js(共通)。
+// alreadyApplied: Immutable audit rows prove that the atomic row write already succeeded. Check outside the write
+// transaction, including after a lock timeout, so duplicate requests do not keep taking locks while the batch is finishing.
+const {runTransactionWithRetry} = require("./transaction_retry");
 
 async function runPool(items, limit, task) {
   let next = 0;

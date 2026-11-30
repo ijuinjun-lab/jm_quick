@@ -1,5 +1,7 @@
 // Administrative changes preserve participant capabilities and delivery outcomes.
 const {createHash} = require('node:crypto');
+// 競合で閉じられたトランザクション(並行読み取り中の中断)だけをやり直す(transaction_retry.js)。
+const {retryTransaction} = require('./transaction_retry');
 const {mappingFor} = require('./participation_types');
 const {programTimeText} = require('./mail_view_model');
 const {parseTimeRange} = require('./waitlist_promotion');
@@ -124,7 +126,7 @@ function createQualificationChangeApi({getDb, serverTimestamp, now = Date.now}) 
   }
   async function get({data}) {
     parse(data); const db = getDb();
-    return db.runTransaction(async tx => {
+    return retryTransaction(db, async tx => {
       const s = await state(db, tx, data);
       const history = await tx.get(db.collection('participants').doc(data.participantId).collection('qualificationChanges'));
       const display = a => ({...a, timeText: programTimeText(a, {...s.event.programs.find(p => p.programId === a.programId), ...(mappingFor(data.eventId,s.event)?.talkProgramId === a.programId ? {role:'talk',talkTimeText:s.event.confirmedMailSettings?.talkTimeText} : {})}) || ''});
@@ -137,7 +139,7 @@ function createQualificationChangeApi({getDb, serverTimestamp, now = Date.now}) 
     parse(d, true); const db = getDb();
     const op = db.collection('participants').doc(d.participantId).collection('qualificationChanges').doc(d.operationId);
     const requestHash = digest(d);
-    return db.runTransaction(async tx => {
+    return retryTransaction(db, async tx => {
       const old = await tx.get(op);
       if (old.exists) {
         if (old.data().eventId !== d.eventId || old.data().requestHash !== requestHash) fail('operation-conflict');
@@ -223,7 +225,7 @@ function createQualificationChangeApi({getDb, serverTimestamp, now = Date.now}) 
         typeof d.reason !== 'string' || !d.reason.trim() || d.reason.length > 200) fail('invalid-input');
     parse({eventId:d.eventId,participantId:d.participantId});
     const db = getDb();
-    return db.runTransaction(async tx => {
+    return retryTransaction(db, async tx => {
       const s = await state(db, tx, d);
       const x = await tx.get(db.collection(d.kind).doc(d.deliveryId));
       if (!x.exists || x.data().participantId !== d.participantId || x.data().eventId !== d.eventId ||

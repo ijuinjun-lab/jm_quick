@@ -24,6 +24,7 @@ const {loadAttendances} = require("./winner_mail_message");
 const {receptionQrPayload, webPassUrl} = require("./pass_urls");
 const {toDate, formatEventDateTime, displayPrograms, normalizePrograms, buildProgramItems} = require("./mail_view_model");
 const {hebelResidenceView} = require("./hebel_residence");
+const {isTransientTransactionError} = require("./transaction_retry");
 
 const EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const PUBLIC_ID_PATTERN = /^pub_[A-Za-z0-9_-]{20,128}$/;
@@ -45,7 +46,9 @@ const iso = (value) => { const d = toDate(value); return d ? d.toISOString() : n
 
 // 同じprogramへの同時操作(transactionの競合・ロック待ちタイムアウト = ABORTED)は、少し待って再実行する。
 // 再実行しても安全: 各実行はtransactionで現在状態を読み直して判断するため、二重に反映されない(no-opや拒否になる)。
-const isContention = (error) => Boolean(error) && (error.code === 10 || /ABORTED|lock timeout|too much contention/i.test(String(error.message)));
+// 競合で閉じられたトランザクションへの読み取り(Transaction is invalid or closed)も同じ扱い(transaction_retry.js参照)。
+const isContention = (error) => Boolean(error) && error.isApiError !== true &&
+  (isTransientTransactionError(error) || /ABORTED|lock timeout|too much contention/i.test(String(error.message)));
 async function retryOnContention(run, attempts = 10) {
   for (let attempt = 1; ; attempt += 1) {
     try {

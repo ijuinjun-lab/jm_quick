@@ -251,7 +251,13 @@ describe("前日リマインドの送信対象の安全確認(Emulator)", {skip:
   test("権限(実際のindex.js): 宛先一覧(個人情報)は対象イベントのevent_manager以上だけ。受付スタッフ・他イベントの管理者・未ログインは拒否", async () => {
     const ids = await importRows("batchA", [person(1)]);
     await winner(ids[0], "sent");
-    await db.collection("events").doc("event2").set({eventId: "event2", flow: "confirmed", eventName: "別の架空イベント", startAt: env.Timestamp.fromDate(new Date("2026-11-30T01:00:00Z")), venue: "x"});
+    // このテストだけは実際のindex.js(実時刻)を使うため、開催日時を実行時刻の30日後へ移す(固定日付だと、その日を過ぎると
+    // 「イベント終了」で失敗する)。時刻を注入できる他のテストは、固定の開催日時とnowMsのまま。
+    const future = Date.now() + 30 * 86400000;
+    await db.collection("events").doc("event1").update({
+      startAt: env.Timestamp.fromMillis(future), endAt: env.Timestamp.fromMillis(future + 6 * 3600000),
+    });
+    await db.collection("events").doc("event2").set({eventId: "event2", flow: "confirmed", eventName: "別の架空イベント", startAt: env.Timestamp.fromMillis(future), venue: "x"});
     const assign = (eventId, uid, role) => db.collection("eventAssignments").doc(assignmentDocId(eventId, uid)).set({
       eventId, uid, role, active: true, email: `${uid}@example.invalid`, assignedBy: "u-admin",
       assignedAt: env.FieldValue.serverTimestamp(), updatedAt: env.FieldValue.serverTimestamp(),

@@ -284,7 +284,8 @@ describe("confirmed業務callableのイベント単位の認可(実際のindex.j
 
   describe("systemAdmin専用・全件一覧", () => {
     test("イベント作成・全イベント一覧(listLegacyEvents)はadminだけ。event_manager・staffは拒否", async () => {
-      const input = {requestId: "req-scope-0123456789", eventName: "架空の新イベント", startAt: "2026-12-01T01:00:00Z", venue: "架空会場",
+      const input = {requestId: "req-scope-0123456789", eventName: "架空の新イベント", // 開催日は実行時刻の30日後(サーバーは過去日の作成を拒否するため、固定日付だと実行日によって結果が変わる)
+        startAt: new Date(Date.now() + 30 * 86400000).toISOString(), venue: "架空会場",
         programs: [{programId: "alpha", name: "架空プログラム", order: 0}]};
       for (const uid of ["u-mgr-a", "u-staff-a", "u-nobody"]) {
         assert.equal(await call("createConfirmedEvent", uid, input), "permission-denied", uid);
