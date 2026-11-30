@@ -4,10 +4,28 @@ import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
 
+/// 受付の通信1回あたりの待ち時間の上限。これを超えたら「結果不明」として扱い、最新状態の確認へ進む。
+const receptionRequestTimeout = Duration(seconds: 20);
+
+/// 通信できなかった・応答が無かった(結果不明)。
+const receptionTransportFailure = ReceptionException(
+  '通信に失敗しました。通信状態を確認して、もう一度お試しください。',
+  uncertain: true,
+);
+
 /// 受付の表示・実行で起きた、画面へそのまま表示できるエラー(内部情報を含まない)。
 class ReceptionException implements Exception {
-  const ReceptionException(this.message, {this.code, this.notAllowed = false});
+  const ReceptionException(
+    this.message, {
+    this.code,
+    this.notAllowed = false,
+    this.uncertain = false,
+  });
   final String message;
+
+  /// 通信の途絶・タイムアウト・サーバー側の一時的な障害で、要求がサーバーで処理されたか分からない。
+  /// 受付・訂正・取消でこれが起きたら、画面はサーバーの最新状態を読み直して結果を確かめる(同じ操作を自動で再送しない)。
+  final bool uncertain;
 
   /// サーバーが返した理由コード(受付スタッフ向けの識別用)。
   final String? code;
@@ -280,16 +298,18 @@ class CallableReceptionService
     if (token == null) throw const ReceptionException('ログインが必要です。');
     http.Response response;
     try {
-      response = await _httpClient.post(
-        Uri.parse('$baseUrl/$name'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({'data': data}),
-      );
+      response = await _httpClient
+          .post(
+            Uri.parse('$baseUrl/$name'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({'data': data}),
+          )
+          .timeout(receptionRequestTimeout);
     } catch (_) {
-      throw const ReceptionException('通信に失敗しました。通信状態を確認して、もう一度お試しください。');
+      throw receptionTransportFailure;
     }
     Object? decoded;
     try {
@@ -338,6 +358,10 @@ class CallableReceptionService
           notAllowed: code != 'invalid-attended-count',
         );
     }
-    return const ReceptionException('処理に失敗しました。もう一度お試しください。');
+    // サーバー側の一時的な障害(内部エラー・タイムアウト等)。処理されたか分からないため結果不明として扱う。
+    return ReceptionException(
+      '処理に失敗しました。もう一度お試しください。',
+      uncertain: statusCode >= 500 || statusCode == 0,
+    );
   }
 }

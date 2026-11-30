@@ -142,6 +142,42 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
     return {problem, participant, event, targetEventId};
   }
 
+  // 受付スタッフ向けの高速版(eventIdが入力で分かっている場合)。参加者・イベント・(任意で)受付記録を1往復でまとめて読み、
+  // 取込回は2往復目にまとめて読む。判定はloadContextと同じpassProblemで行う(読む文書と結果は同じ。往復の回数だけが違う)。
+  //   イベントは入力のeventIdで先読みする。参加者のeventIdと一致しない場合は、passProblemが"event-mismatch"で拒否する
+  //   (先読みしたイベントは判定に使われない)。
+  async function loadStaffContext(db, reader, {participantId, publicId, eventId}, extraRefs = []) {
+    const refs = [participantRef(db, participantId), eventRef(db, eventId), ...extraRefs];
+    const snapshots = reader ? await reader.getAll(...refs) : await db.getAll(...refs);
+    const participant = dataOf(snapshots[0]);
+    const extras = snapshots.slice(2).map(dataOf);
+    const targetEventId = participant && typeof participant.eventId === "string" && EVENT_ID_PATTERN.test(participant.eventId) ?
+      participant.eventId : null;
+    const event = targetEventId === eventId ? dataOf(snapshots[1]) : null;
+    return {participant, event, targetEventId, extras};
+  }
+
+  async function readBatches(db, reader, ids) {
+    const unique = [...new Set(ids.filter((id) => typeof id === "string" && id !== ""))];
+    if (unique.length === 0) return new Map();
+    const refs = unique.map((id) => batchRefOf(db, id));
+    const snapshots = reader ? await reader.getAll(...refs) : await db.getAll(...refs);
+    return new Map(unique.map((id, index) => [id, dataOf(snapshots[index])]));
+  }
+
+  // 受付・訂正・取消のtransaction用。参加者・イベント・受付記録を1往復、取込回(参加者の取込回・資格を与えた取込回)を
+  // 2往復目にまとめて読む。判定はloadContextと同じpassProblem。
+  async function loadTransactionContext(db, tx, input, attendanceRef) {
+    const base = await loadStaffContext(db, tx, input, [attendanceRef]);
+    const attendance = base.extras[0];
+    const participantBatchId = base.participant && typeof base.participant.importBatchId === "string" ? base.participant.importBatchId : null;
+    const grantBatchId = attendance && attendance.identityVersion && typeof attendance.importBatchId === "string" ? attendance.importBatchId : null;
+    const batches = await readBatches(db, tx, [participantBatchId, grantBatchId]);
+    const problem = passProblem({participant: base.participant, event: base.event, batch: participantBatchId ? batches.get(participantBatchId) : null,
+      publicId: input.publicId, eventId: input.eventId});
+    return {problem, participant: base.participant, event: base.event, targetEventId: base.targetEventId, attendance, batches};
+  }
+
   // 参加者のprogram一覧(表示順・時間・plannedCountはメールと同じ規則)。attendanceの件数と表示件数の一致も確認する。
   function buildProgramList({event, eventId, participantId, attendances}) {
     const built = buildProgramItems({programs: displayPrograms(eventId, event), attendances, eventId, participantId});
@@ -223,13 +259,30 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
     const input = parseInput(data, ["eventId", "participantId", "publicId"]);
     if (!input || input.eventId === undefined || !validIds(input)) throw staffInvalid("invalid-input");
     const db = getDb();
-    const context = await loadContext(db, null, input);
-    if (context.problem) {
-      log.warn("reception view denied", {reason: context.problem, uid: identity.uid});
-      throw staffProblem(context.problem);
+    // 参加者・イベント・受付記録(参加者IDで検索)を同時に読む(往復を減らす)。受付記録の絞り込み・取込回の確認はloadAttendancesと同じ。
+    const [base, attendanceSnapshot] = await Promise.all([
+      loadStaffContext(db, null, input),
+      db.collection("programAttendances").where("participantId", "==", input.participantId).get(),
+    ]);
+    const {participant, event, targetEventId} = base;
+    const candidates = attendanceSnapshot.docs.map((doc) => doc.data())
+      .filter((a) => a.eventId === targetEventId && a.entitlementStatus !== "revoked");
+    const participantBatchId = participant && typeof participant.importBatchId === "string" ? participant.importBatchId : null;
+    const batches = await readBatches(db, null, [
+      participantBatchId,
+      ...candidates.filter((a) => a.identityVersion && a.importBatchId).map((a) => a.importBatchId),
+    ]);
+    const problem = passProblem({participant, event, batch: participantBatchId ? batches.get(participantBatchId) : null,
+      publicId: input.publicId, eventId: input.eventId});
+    if (problem) {
+      log.warn("reception view denied", {reason: problem, uid: identity.uid});
+      throw staffProblem(problem);
     }
-    const {participant, event, targetEventId} = context;
-    const attendances = await loadAttendances(db, input.participantId, targetEventId);
+    const committedBatch = (id) => {
+      const b = batches.get(id);
+      return Boolean(b) && b.eventId === targetEventId && b.status === "committed";
+    };
+    const attendances = candidates.filter((a) => !a.identityVersion || committedBatch(a.importBatchId));
     const list = buildProgramList({event, eventId: targetEventId, participantId: input.participantId, attendances});
     const name = optionalText(participant.name);
     const eventName = optionalText(event.eventName);
@@ -260,13 +313,14 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
 
     // 再読込と検証・書込みを1つのtransactionで行う。同じprogramを同時に受付しても、成立するのは1回だけ。
     const outcome = await lockFor(attendanceRef.path, () => retryOnContention(() => db.runTransaction(async (tx) => {
-      const context = await loadContext(db, tx, input);
-      const attendance = dataOf(await tx.get(attendanceRef));
+      // 1往復目: 参加者・イベント・受付記録。2往復目: 参加者の取込回と、資格を与えた取込回(同じtransaction内)。
+      const context = await loadTransactionContext(db, tx, input, attendanceRef);
+      const attendance = context.attendance;
       if (context.problem) return {denied: context.problem};
       if (!attendance) return {denied: "attendance-missing"};
       if (attendance.entitlementStatus === "revoked") return {denied: "qualification-revoked"};
       if (attendance.identityVersion && attendance.importBatchId) {
-        const grantBatch = dataOf(await tx.get(batchRefOf(db, attendance.importBatchId)));
+        const grantBatch = context.batches.get(attendance.importBatchId);
         if (!grantBatch || grantBatch.status !== "committed") return {denied: "batch-not-committed"};
       }
       if (attendance.eventId !== input.eventId || attendance.participantId !== input.participantId || attendance.programId !== input.programId) {
@@ -274,7 +328,7 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
       }
       // event.programsに存在するprogramだけ(定義から消えたprogramは受付できない)
       if (!normalizePrograms(context.event.programs).some((p) => p.programId === input.programId)) return {denied: "program-not-in-event"};
-      if (attendance.checkedIn === true) return {alreadyCheckedIn: true}; // 既存の受付情報は一切変更しない
+      if (attendance.checkedIn === true) return {alreadyCheckedIn: true, current: attendance}; // 既存の受付情報は一切変更しない
 
       // 受付の書込みと履歴(追記)を同じtransactionで行う。再受付(取消後)でも過去の履歴は上書きせず、次の連番で追記する。
       const sequence = currentHistorySequence(attendance) + 1;
@@ -305,8 +359,10 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
       log.warn("check-in denied", {reason: outcome.denied, uid: identity.uid});
       throw staffProblem(outcome.denied);
     }
-    // 確定後の状態を返す(checkedInAtはサーバー時刻。既に受付済みなら、既存の受付情報がそのまま返る)
-    const current = dataOf(await attendanceRef.get());
+    // 確定後の状態を返す。
+    //   既に受付済み: transactionで読んだ既存の受付情報そのまま(読み直さない)。
+    //   今回受付: checkedInAtはFirestoreが確定時に決めるサーバー時刻のため、保存された値を読み直して返す(応答と保存値を一致させる)。
+    const current = outcome.alreadyCheckedIn ? outcome.current : dataOf(await attendanceRef.get());
     return {
       alreadyCheckedIn: outcome.alreadyCheckedIn,
       program: {
@@ -341,8 +397,8 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
     const db = getDb();
     const attendanceRef = db.collection("programAttendances").doc(programAttendanceId(input.participantId, input.programId));
     const outcome = await lockFor(attendanceRef.path, () => retryOnContention(() => db.runTransaction(async (tx) => {
-      const context = await loadContext(db, tx, input);
-      const attendance = dataOf(await tx.get(attendanceRef));
+      const context = await loadTransactionContext(db, tx, input, attendanceRef);
+      const attendance = context.attendance;
       if (context.problem) return {denied: context.problem};
       if (!attendance) return {denied: "attendance-missing"};
       if (attendance.eventId !== input.eventId || attendance.participantId !== input.participantId || attendance.programId !== input.programId) {
@@ -350,7 +406,8 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
       }
       if (!normalizePrograms(context.event.programs).some((p) => p.programId === input.programId)) return {denied: "program-not-in-event"};
       const decision = decide(attendance);
-      if (decision.noop || decision.denied) return decision;
+      if (decision.denied) return decision;
+      if (decision.noop) return {...decision, current: attendance};
       const sequence = currentHistorySequence(attendance) + 1;
       tx.update(attendanceRef, {...decision.update, historySequence: sequence, updatedAt: serverTimestamp()});
       // 履歴は追記のみ(既存の履歴は変更・削除しない)。氏名・メール・publicId・QRは複製しない。changedByは認証UID、changedAtはサーバー時刻。
@@ -358,13 +415,14 @@ function createPassApi({getDb, serverTimestamp, getAppBaseUrl, checkRateLimit, l
         action: decision.action, sequence, eventId: input.eventId, participantId: input.participantId, programId: input.programId,
         before: stateOf(attendance), after: decision.after, changedBy: identity.uid, changedAt: serverTimestamp(),
       });
-      return {changed: true, sequence};
+      return {changed: true, sequence, current: {...attendance, ...decision.update}};
     })));
     if (outcome.denied) {
       log.warn("attendance change denied", {reason: outcome.denied, uid: identity.uid});
       throw staffProblem(outcome.denied);
     }
-    const current = dataOf(await attendanceRef.get());
+    // transactionで確定した内容から返す(読み直しの往復を省く。訂正・取消ではcheckedInAtは変わらないか、nullになる)。
+    const current = outcome.current;
     return {changed: outcome.changed === true, ...(outcome.noop ? {noop: outcome.reason || "no-change"} : {}), program: programView(input, current)};
   }
 

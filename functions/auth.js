@@ -122,21 +122,35 @@ function eventGuard(level, resolver) {
     const {uid} = requireAuthenticated(request);
     if (!UID_PATTERN.test(uid)) throw denied(logger, uid, "invalid-uid-format");
     const database = db || defaultDb();
-    const {loadGlobalRole, getEventAccess, rankOf} = eventAccess();
-    const globalRole = await loadGlobalRole(database, uid);
+    const {loadGlobalRole, getAssignment, rankOf} = eventAccess();
+    // 速度のため、全体権限(accessRoles)・対象イベントの確定・イベント単位の権限(eventAssignments)の読み取りを並行して始める
+    // (東京のFunctionsから米国のFirestoreへの往復を、順番に3回待たない)。判定の順序と結果は従来と同じ:
+    //   admin → 通す / 旧staff(getEventKindのみ) → 通す / 対象が不正 → invalid-argument / 未確定 → 拒否 / rank不足 → 拒否
+    // 先読みしたeventAssignmentsは判定に使うだけで、adminや旧staffの場合は使わない。
+    const globalRoleRead = loadGlobalRole(database, uid);
+    const scopeRead = Promise.resolve().then(() => resolver({data: request.data, db: database}));
+    const assignmentRead = scopeRead.then(
+      (scope) => (scope && scope.kind === "event" ? getAssignment(database, scope.eventId, uid) : null),
+      () => null,
+    );
+    // 判定に使わない読み取りの失敗が「未処理のrejection」にならないようにする(使う場合はawaitで改めて受け取る)。
+    scopeRead.catch(() => {});
+    assignmentRead.catch(() => {});
+    const globalRole = await globalRoleRead;
     if (globalRole === ROLE_ADMIN) return {uid, role: ROLE_ADMIN, systemAdmin: true, eventId: null};
     if (level === EVENT_ACCESS_LEVELS.eventStaffOrLegacyStaff && globalRole === ROLE_STAFF) {
       return {uid, role: ROLE_STAFF, systemAdmin: false, eventId: null};
     }
-    const scope = await resolver({data: request.data, db: database});
+    const scope = await scopeRead;
     if (scope.kind === "invalid") {
       (logger || console).warn("access denied", {uid, reason: "event-scope-invalid-input"});
       throw new HttpsError("invalid-argument", INVALID_INPUT_MESSAGE, {code: "invalid-input"});
     }
     if (scope.kind !== "event") throw denied(logger, uid, "event-scope-unresolved");
-    const access = await getEventAccess(database, uid, scope.eventId);
-    if (access.rank < rankOf(minimumRole)) throw denied(logger, uid, `${minimumRole}-required`);
-    return {uid, role: access.role, systemAdmin: false, eventId: scope.eventId};
+    const assignment = await assignmentRead;
+    const rank = assignment && assignment.active === true ? rankOf(assignment.role) : 0;
+    if (rank < rankOf(minimumRole)) throw denied(logger, uid, `${minimumRole}-required`);
+    return {uid, role: assignment.role, systemAdmin: false, eventId: scope.eventId};
   };
 }
 

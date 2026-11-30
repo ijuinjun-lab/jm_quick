@@ -17,8 +17,11 @@ import 'access_service.dart';
 import 'assignment_pages.dart';
 import 'auth_client.dart';
 import 'auth_gate.dart';
+import '../services/event_kind_service.dart';
+import '../services/legacy_api.dart';
 import 'qr_scanner.dart';
 import 'reception_route.dart';
+import 'reception_service.dart';
 import 'web_qr_camera.dart';
 
 /// `/console/scan`: staff/adminが受付用QRをスマートフォンのカメラで読み取る入口。
@@ -46,10 +49,17 @@ class ConfirmedScanReceptionRoute extends StatelessWidget {
     accessService:
         accessService ?? CallableAccessService(authClient: authClient),
     // staff/adminのどちらも使用可能(初回受付はstaffOrAdmin。訂正・取消はConfirmedReceptionPage側でadminのみ描画される)。
-    adminBuilder: (context, signOut) =>
-        ConfirmedScanReceptionFlow(initialEventId: eventId),
-    staffBuilder: (context, signOut) =>
-        ConfirmedScanReceptionFlow(initialEventId: eventId),
+    // 入口で権限を確認済みのため、QRを読むたびの権限・方式の問い合わせは省く(高速経路。サーバーは毎回認可する)。
+    adminBuilder: (context, signOut) => ConfirmedScanReceptionFlow(
+      initialEventId: eventId,
+      authClient: authClient,
+      canAdminister: true,
+    ),
+    staffBuilder: (context, signOut) => ConfirmedScanReceptionFlow(
+      initialEventId: eventId,
+      authClient: authClient,
+      canAdminister: false,
+    ),
     // Phase 3: イベント管理者・スタッフは担当イベントの受付だけ(サーバーも担当外を拒否する)。
     // eventIdが無く担当が1件なら、そのイベントへ固定する(担当が複数なら従来どおり最初に読み取ったQRのイベントへ固定)。
     eventScopedBuilder: (context, signOut, assignments) {
@@ -64,23 +74,35 @@ class ConfirmedScanReceptionRoute extends StatelessWidget {
       final fixed = id.isNotEmpty
           ? id
           : (assignments.length == 1 ? assignments.single.eventId : null);
-      return ConfirmedScanReceptionFlow(initialEventId: fixed);
+      return ConfirmedScanReceptionFlow(
+        initialEventId: fixed,
+        authClient: authClient,
+        canAdminister: true,
+        allowedEventIds: {for (final a in assignments) a.eventId},
+      );
     },
   );
 }
 
-/// scanner ↔ 受付画面 の往復を管理する。1回の有効なQRごとに既存の[ReceptionRoutePage]を1つ表示し、
+/// scanner ↔ 受付画面 の往復を管理する。1回の有効なQRごとに受付画面を1つ表示し、
 /// 「次のQRを読み取る」でscanner側へ戻る(トップ画面まで戻らない)。
 ///
 /// 同一セッション中は、eventIdへ「固定」する。[initialEventId]が指定されていれば、最初のQRを読み取る前
 /// からそのイベントへ固定する(イベント選択後の管理画面「受付」から渡される。利用者の入力・コピーは無い)。
 /// 指定が無ければ、従来どおり最初に読み取ったQRのeventIdへ固定する。異なるイベントのQRは
 /// [qrDifferentEventMessage] を表示して拒否し、誤って別イベントへ進まないようにする。
+///
+/// カメラ([QrCameraController])はこのWidgetが1つだけ持ち、受付画面を表示している間は解析だけを止めて維持する
+/// (QRを読むたびにカメラを起動し直さない。2026-11-29 本番受付のフリーズ・クラッシュ対策)。
 class ConfirmedScanReceptionFlow extends StatefulWidget {
   const ConfirmedScanReceptionFlow({
     super.key,
     this.expectedHost,
     this.initialEventId,
+    this.authClient,
+    this.canAdminister = false,
+    this.allowedEventIds,
+    this.cameraController,
     QrSurfaceBuilder? surfaceBuilder,
     ReceptionScreenBuilder? receptionBuilder,
   }) : _surfaceBuilder = surfaceBuilder,
@@ -91,6 +113,18 @@ class ConfirmedScanReceptionFlow extends StatefulWidget {
 
   /// 指定があれば、最初のQRを読み取る前からこのeventIdへscannerを固定する(任意)。
   final String? initialEventId;
+
+  /// 指定があれば、ログイン済みの受付者向けの高速経路([ScannedReceptionPage])で受付画面を開く。
+  final AuthClient? authClient;
+
+  /// 高速経路で、受付後の訂正・取消を表示するか。
+  final bool canAdminister;
+
+  /// 高速経路で、受付できるイベント(担当イベント)。nullなら制限しない(サーバーも毎回認可する)。
+  final Set<String>? allowedEventIds;
+
+  /// テスト用。指定がなければ、実カメラのコントローラをこのWidgetが作って破棄する。
+  final QrCameraController? cameraController;
   final QrSurfaceBuilder? _surfaceBuilder;
   final ReceptionScreenBuilder? _receptionBuilder;
 
@@ -121,7 +155,45 @@ class _ConfirmedScanReceptionFlowState
   ScannedReceptionQr? _scanned;
   String? _message;
   bool _accepted = false; // 有効なQRを受理して遷移するまで、以降の検出をすべて無視する(重複scan防止)。
-  int _scannerGeneration = 0; // scannerを作り直す(カメラを再起動する)ためのkey。
+  int _scannerGeneration = 0; // 差し替えたscanner(テスト用surface)を作り直すためのkey。
+
+  // 実カメラ。surfaceBuilderで差し替えた場合(テスト)は使わない。
+  QrCameraController? _ownedCamera;
+  QrCameraController? get _camera =>
+      widget.cameraController ??
+      (widget._surfaceBuilder == null
+          ? (_ownedCamera ??= QrCameraController())
+          : null);
+
+  // 高速経路(authClientあり)で使う、受付サービスとイベント方式の記憶。カメラ画面の間だけ使い回す。
+  late final CallableReceptionService? _fastService = widget.authClient == null
+      ? null
+      : CallableReceptionService(authClient: widget.authClient!);
+  late final EventKindMemo? _kindMemo = widget.authClient == null
+      ? null
+      : EventKindMemo(
+          ApiEventKindService(
+            api: LegacyApiClient(authClient: widget.authClient!),
+          ).kindOf,
+        );
+
+  @override
+  void initState() {
+    super.initState();
+    final camera = _camera;
+    if (camera != null) {
+      camera
+        ..onDetected = _onRaw
+        ..start();
+    }
+  }
+
+  @override
+  void dispose() {
+    _camera?.onDetected = null;
+    _ownedCamera?.dispose();
+    super.dispose();
+  }
 
   String? get _host {
     final override = widget.expectedHost;
@@ -131,7 +203,7 @@ class _ConfirmedScanReceptionFlowState
   }
 
   void _onRaw(String raw) {
-    if (_accepted) return; // 遷移が確定するまで、同じ/別のQRを何度検出しても処理は1回だけ。
+    if (!mounted || _accepted) return; // 遷移が確定するまで、同じ/別のQRを何度検出しても処理は1回だけ。
     final result = parseReceptionQrPayload(raw, expectedHost: _host);
     if (!result.isValid) {
       _showMessage(qrRejectMessage(result.reason!));
@@ -144,6 +216,8 @@ class _ConfirmedScanReceptionFlowState
       return;
     }
     _accepted = true;
+    _camera?.pauseDetection(); // 受付画面の間は解析しない(カメラは維持)
+    QrDiagnostics.record('qr-accepted');
     _lockedEventId ??= parsed.eventId;
     setState(() {
       _message = null;
@@ -158,13 +232,15 @@ class _ConfirmedScanReceptionFlowState
   }
 
   void _resumeScanning() {
+    if (!mounted) return;
     setState(() {
       _accepted = false;
       _message = null;
       _scanned = null;
       _phase = _Phase.scanning;
-      _scannerGeneration += 1; // 新しいscanner(新しいカメラ)を作り直す。
+      _scannerGeneration += 1; // 差し替えたscanner(テスト用surface)は作り直す。
     });
+    _camera?.resumeDetection();
   }
 
   @override
@@ -184,6 +260,7 @@ class _ConfirmedScanReceptionFlowState
       message: _message,
       onRaw: _onRaw,
       surfaceBuilder: widget._surfaceBuilder,
+      controller: _camera,
     );
   }
 
@@ -192,16 +269,75 @@ class _ConfirmedScanReceptionFlowState
     required String participantId,
     required String publicId,
     required VoidCallback onScanNext,
-  }) => ReceptionRoutePage(
-    eventId: eventId,
-    participantId: participantId,
-    publicId: publicId,
-    onScanNext: onScanNext,
-    // 従来方式(legacy)のQRを読んだ場合は、/reception と同じ従来の受付画面へ(scanner独自の分岐は作らない)。
-    legacyBuilder: (_) => legacy.ReceptionPage(
+  }) {
+    Widget legacyPage(BuildContext _) => legacy.ReceptionPage(
       eventId: eventId,
       participantId: participantId,
       publicId: publicId,
+    );
+    final service = _fastService;
+    final memo = _kindMemo;
+    if (service != null && memo != null) {
+      final allowed = widget.allowedEventIds;
+      if (allowed != null && !allowed.contains(eventId)) {
+        return _ScanDenied(
+          message: 'このイベントの受付を行う権限がありません。',
+          onScanNext: onScanNext,
+        );
+      }
+      return ScannedReceptionPage(
+        key: ValueKey('$participantId/$publicId'),
+        eventId: eventId,
+        participantId: participantId,
+        publicId: publicId,
+        onScanNext: onScanNext,
+        kindMemo: memo,
+        receptionService: service,
+        canAdminister: widget.canAdminister,
+        legacyBuilder: legacyPage,
+      );
+    }
+    return ReceptionRoutePage(
+      eventId: eventId,
+      participantId: participantId,
+      publicId: publicId,
+      onScanNext: onScanNext,
+      // 従来方式(legacy)のQRを読んだ場合は、/reception と同じ従来の受付画面へ(scanner独自の分岐は作らない)。
+      legacyBuilder: legacyPage,
+    );
+  }
+}
+
+class _ScanDenied extends StatelessWidget {
+  const _ScanDenied({required this.message, required this.onScanNext});
+  final String message;
+  final VoidCallback onScanNext;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('受付')),
+    body: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              key: const Key('event-scope-denied'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              key: const Key('scan-next'),
+              onPressed: onScanNext,
+              icon: const Icon(Icons.qr_code_scanner),
+              label: const Text('次のQRを読み取る'),
+            ),
+          ],
+        ),
+      ),
     ),
   );
 }
@@ -221,6 +357,7 @@ class ConfirmedQrScannerView extends StatelessWidget {
     required this.onRaw,
     this.message,
     this.surfaceBuilder,
+    this.controller,
   });
 
   final void Function(String rawValue) onRaw;
@@ -229,12 +366,27 @@ class ConfirmedQrScannerView extends StatelessWidget {
   final String? message;
   final QrSurfaceBuilder? surfaceBuilder;
 
+  /// 呼び出し側が持つ実カメラ(受付画面との往復で維持する)。nullなら[surfaceBuilder]または単体のカメラを使う。
+  final QrCameraController? controller;
+
   @override
   Widget build(BuildContext context) {
-    final surface = (surfaceBuilder ?? _defaultSurfaceBuilder)(
-      context,
-      onRaw: onRaw,
-    );
+    final camera = controller;
+    final Widget surface;
+    if (surfaceBuilder != null) {
+      surface = surfaceBuilder!(context, onRaw: onRaw);
+    } else if (camera != null) {
+      surface = QrCameraPreview(
+        controller: camera,
+        errorBuilder: (context, problem) => QrCameraErrorView(
+          problem: problem,
+          // カメラ非対応(unsupported)は再試行しても変わらないため、再試行ボタンは出さない。
+          onRetry: problem == QrCameraProblem.unsupported ? null : camera.retry,
+        ),
+      );
+    } else {
+      surface = _defaultSurfaceBuilder(context, onRaw: onRaw);
+    }
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -247,6 +399,17 @@ class ConfirmedQrScannerView extends StatelessWidget {
           tooltip: '閉じる',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
+        actions: [
+          IconButton(
+            key: const Key('scanner-diagnostics'),
+            icon: const Icon(Icons.info_outline),
+            tooltip: '動作記録',
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => const _DiagnosticsDialog(),
+            ),
+          ),
+        ],
       ),
       body: Stack(
         fit: StackFit.expand,
@@ -295,6 +458,35 @@ class ConfirmedQrScannerView extends StatelessWidget {
     BuildContext context, {
     required void Function(String) onRaw,
   }) => _WebCameraSurface(onRaw: onRaw);
+}
+
+/// カメラの動作記録(障害調査用)。QRの内容・参加者の情報・受付キーは含まない。
+class _DiagnosticsDialog extends StatelessWidget {
+  const _DiagnosticsDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = QrDiagnostics.entries.reversed.toList();
+    return AlertDialog(
+      title: const Text('カメラの動作記録'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: SelectableText(
+            entries.isEmpty ? '記録はありません。' : entries.join('\n'),
+            key: const Key('scanner-diagnostics-log'),
+            style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('閉じる'),
+        ),
+      ],
+    );
+  }
 }
 
 /// 読み取り範囲が分かるよう、中央に枠を表示するだけの装飾(検出ロジックには関与しない)。

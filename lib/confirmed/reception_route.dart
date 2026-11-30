@@ -290,3 +290,114 @@ class _Unavailable extends StatelessWidget {
     ),
   );
 }
+
+/// QRカメラ(`/console/scan`)から開く受付画面の高速経路。
+///
+/// カメラ画面は入口で一度だけログインと権限(AuthGate)を確認済みのため、QRを読むたびに権限(getMyAccessRole)と
+/// イベントの方式(getEventKind)を問い合わせ直さない(2026-11-29 本番では、1件の表示に約6秒かかっていた主因)。
+///   - 方式は、同じイベントについて1回だけ問い合わせ、このカメラ画面の間は[EventKindMemo]で再利用する。
+///   - 受付・訂正・取消の認可は、これまでどおりサーバーが呼び出しごとに必ず検証する(画面側の省略は表示の速さのためだけ)。
+class ScannedReceptionPage extends StatefulWidget {
+  const ScannedReceptionPage({
+    super.key,
+    required this.eventId,
+    required this.participantId,
+    required this.publicId,
+    required this.onScanNext,
+    required this.kindMemo,
+    required this.receptionService,
+    required this.canAdminister,
+    required this.legacyBuilder,
+  });
+
+  final String eventId;
+  final String participantId;
+  final String publicId;
+  final VoidCallback onScanNext;
+  final EventKindMemo kindMemo;
+  final ReceptionService receptionService;
+
+  /// 受付後の訂正・取消を表示するか(システム管理者・担当イベントのイベント管理者/スタッフ)。
+  final bool canAdminister;
+  final WidgetBuilder legacyBuilder;
+
+  @override
+  State<ScannedReceptionPage> createState() => _ScannedReceptionPageState();
+}
+
+class _ScannedReceptionPageState extends State<ScannedReceptionPage> {
+  late Future<EventKind?> _kind = widget.kindMemo.kindOf(widget.eventId);
+
+  @override
+  Widget build(BuildContext context) {
+    final known = widget.kindMemo.known(widget.eventId);
+    if (known != null) return _forKind(context, known);
+    return FutureBuilder<EventKind?>(
+      future: _kind,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final kind = snapshot.data;
+        if (kind == null) {
+          return _Unavailable(
+            message: 'イベントを確認できませんでした。通信状態を確認して、もう一度お試しください。',
+            onRetry: () => setState(() {
+              _kind = widget.kindMemo.kindOf(widget.eventId);
+            }),
+          );
+        }
+        return _forKind(context, kind);
+      },
+    );
+  }
+
+  Widget _forKind(BuildContext context, EventKind kind) {
+    if (kind == EventKind.legacy) return widget.legacyBuilder(context);
+    if (kind != EventKind.confirmed) {
+      return const _Unavailable(
+        message: 'イベントを確認できませんでした。この受付用QRコードでは受付できません。受付スタッフへお声がけください。',
+      );
+    }
+    final service = widget.receptionService;
+    return ConfirmedReceptionPage(
+      service: service,
+      eventId: widget.eventId,
+      participantId: widget.participantId,
+      publicId: widget.publicId,
+      onScanNext: widget.onScanNext,
+      adminService: widget.canAdminister && service is ReceptionAdminService
+          ? service as ReceptionAdminService
+          : null,
+    );
+  }
+}
+
+/// イベントの方式(legacy/confirmed)の問い合わせ結果を、カメラ画面の間だけ覚えておく。
+/// 判定できた結果(legacy/confirmed/unsupported)だけを覚え、通信の失敗は覚えない(次回問い合わせ直す)。
+class EventKindMemo {
+  EventKindMemo(this._load);
+  final EventKindCheck _load;
+  final Map<String, EventKind> _known = {};
+  final Map<String, Future<EventKind?>> _pending = {};
+
+  EventKind? known(String eventId) => _known[eventId];
+
+  Future<EventKind?> kindOf(String eventId) {
+    final known = _known[eventId];
+    if (known != null) return Future.value(known);
+    return _pending[eventId] ??= () async {
+      try {
+        final kind = await _load(eventId);
+        _known[eventId] = kind;
+        return kind;
+      } catch (_) {
+        return null;
+      } finally {
+        _pending.remove(eventId);
+      }
+    }();
+  }
+}

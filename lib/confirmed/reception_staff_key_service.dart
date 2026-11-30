@@ -190,13 +190,15 @@ Future<Map<String, dynamic>> _post(
 ) async {
   http.Response response;
   try {
-    response = await client.post(
-      url,
-      headers: {'Content-Type': 'application/json', ...headers},
-      body: jsonEncode({'data': data}),
-    );
+    response = await client
+        .post(
+          url,
+          headers: {'Content-Type': 'application/json', ...headers},
+          body: jsonEncode({'data': data}),
+        )
+        .timeout(receptionRequestTimeout);
   } catch (_) {
-    throw const ReceptionException('通信に失敗しました。通信状態を確認して、もう一度お試しください。');
+    throw receptionTransportFailure;
   }
   Object? decoded;
   try {

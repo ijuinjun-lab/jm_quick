@@ -13,6 +13,34 @@ String jstTime(DateTime at) {
   return '${two(jst.hour)}:${two(jst.minute)}';
 }
 
+/// 参加時間の表記(例「10:30-11:10」「13:00～14:00（開場12:00）」)と現在時刻から、時間外の注意文を作る。
+/// 受付は止めない(現場の判断を優先する)。表記を読み取れない場合はnull(注意を出さない)。
+/// 時間内とみなす範囲: 開始(開場の表記があれば開場)の30分前 〜 終了時刻。
+String? timeWindowNotice(String? timeText, DateTime now) {
+  if (timeText == null) return null;
+  final matches = RegExp(r'(\d{1,2})[:：](\d{2})').allMatches(timeText).toList();
+  if (matches.length < 2) return null;
+  int minutes(RegExpMatch m) =>
+      int.parse(m.group(1)!) * 60 + int.parse(m.group(2)!);
+  var start = minutes(matches[0]);
+  final end = minutes(matches[1]);
+  if (end <= start) return null;
+  if (matches.length >= 3 && timeText.contains('開場')) {
+    final open = minutes(matches[2]);
+    if (open < start) start = open;
+  }
+  final jst = now.toUtc().add(const Duration(hours: 9));
+  final current = jst.hour * 60 + jst.minute;
+  if (current >= start - 30 && current <= end) return null;
+  return '参加時間の時間外です(現在 ${jstTime(now)})。時間を確認してから受付してください。';
+}
+
+/// 予定人数を超える人数の注意文(受付は止めない)。
+String? overPlannedNotice(int count, int planned) =>
+    planned > 0 && count > planned
+    ? '予定人数($planned名)を超えています。人数を確認してください。'
+    : null;
+
 /// 新方式(confirmed)の受付画面(スマートフォン優先・staff/admin専用)。
 /// 1人の参加者(QRは1つ)が参加するprogramを、programごとのカードで表示し、programごとに独立して受付する。
 /// 受付済みのprogramには「受付する」ボタンを出さない。二重受付の防止は、サーバーのtransactionが正本。
@@ -91,12 +119,57 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
     }
   }
 
+  /// 通信中(表示の読み込み・受付・訂正・取消)。この間は「次のQRを読み取る」「最新の状態に更新」を押せない。
+  bool get _inFlight => loading || busy.isNotEmpty;
+
+  /// 受付・訂正・取消の結果が通信の途絶で分からなかったとき、サーバーの最新状態を読み直して確かめる。
+  /// 同じ操作は自動で再送しない(二重送信を避ける)。確かめた結果だけを表示する。
+  Future<ReceptionProgram?> _confirmLatest(String programId) async {
+    try {
+      final latest = await widget.service.getView(
+        eventId: widget.eventId,
+        participantId: widget.participantId,
+        publicId: widget.publicId,
+      );
+      if (!mounted) return null;
+      setState(() => view = latest);
+      for (final p in latest.programs) {
+        if (p.programId == programId) return p;
+      }
+    } catch (_) {
+      // 確認もできなかった(下の呼び出し側で案内する)。
+    }
+    return null;
+  }
+
   Future<void> _checkIn(ReceptionProgram program, int count) async {
+    if (busy.contains(program.programId) || loading) return;
+    final warnings = [
+      ?overPlannedNotice(count, program.plannedCount),
+      ?timeWindowNotice(program.timeText, DateTime.now()),
+    ];
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('受付の確認'),
-        content: Text('「${program.name}」を $count名で受付します。'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('「${program.name}」を $count名で受付します。'),
+            for (final warning in warnings)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  warning,
+                  style: const TextStyle(
+                    color: Color(0xffb54708),
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -160,7 +233,27 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
         ),
       );
     } on ReceptionException catch (e) {
-      if (mounted) setState(() => programErrors[program.programId] = e.message);
+      if (!mounted) return;
+      if (e.uncertain) {
+        // 通信が途切れた: 受付できたかをサーバーで確かめる(自動で再送はしない)。
+        setState(() => programNotices[program.programId] = '受付できたかを確認しています…');
+        final latest = await _confirmLatest(program.programId);
+        if (!mounted) return;
+        setState(() {
+          programNotices.remove(program.programId);
+          if (latest == null) {
+            programErrors[program.programId] =
+                '通信が不安定なため、受付できたか確認できませんでした。通信が回復したら「最新の状態に更新」で確認してください。';
+          } else if (latest.checkedIn) {
+            programNotices[program.programId] = '通信が途切れましたが、受付は完了しています。';
+          } else {
+            programErrors[program.programId] =
+                '受付は完了していません。もう一度「受付する」を押してください。';
+          }
+        });
+        return;
+      }
+      setState(() => programErrors[program.programId] = e.message);
     } catch (_) {
       if (mounted) {
         setState(
@@ -223,7 +316,19 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
         context,
       ).showSnackBar(SnackBar(content: Text(successMessage(result))));
     } on ReceptionException catch (e) {
-      if (mounted) setState(() => programErrors[program.programId] = e.message);
+      if (!mounted) return;
+      if (e.uncertain) {
+        // 結果不明: 最新状態を表示して、担当者に確かめてもらう(自動で再送はしない)。
+        final latest = await _confirmLatest(program.programId);
+        if (!mounted) return;
+        setState(() {
+          programErrors[program.programId] = latest == null
+              ? '通信が不安定なため、処理できたか確認できませんでした。通信が回復したら「最新の状態に更新」で確認してください。'
+              : '通信が途切れました。最新の状態を表示しています。内容を確認してください。';
+        });
+        return;
+      }
+      setState(() => programErrors[program.programId] = e.message);
     } catch (_) {
       if (mounted) {
         setState(
@@ -322,24 +427,27 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
   }
 
   @override
-  Widget build(BuildContext context) => PageFrame(
-    title: '受付',
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _body(),
-        // 初期読み込み中(まだ何も表示できていない)は出さない。それ以外(成功・エラーのいずれも)は常に次へ進める。
-        if (widget.onScanNext != null && !(loading && view == null)) ...[
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            key: const Key('scan-next'),
-            onPressed: widget.onScanNext,
-            icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('次のQRを読み取る'),
-          ),
-        ],
+  Widget build(BuildContext context) {
+    return PageFrame(title: '受付', child: _content());
+  }
+
+  Widget _content() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (_inFlight && view != null) const _InFlightBanner(),
+      _body(),
+      // 初期読み込み中(まだ何も表示できていない)は出さない。それ以外(成功・エラーのいずれも)は次へ進める。
+      // ただし通信中(受付・訂正・取消・更新の結果待ち)は、結果が出るまで次へ進めない。
+      if (widget.onScanNext != null && !(loading && view == null)) ...[
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          key: const Key('scan-next'),
+          onPressed: _inFlight ? null : widget.onScanNext,
+          icon: const Icon(Icons.qr_code_scanner),
+          label: Text(_inFlight ? '通信中です…' : '次のQRを読み取る'),
+        ),
       ],
-    ),
+    ],
   );
 
   Widget _body() {
@@ -393,7 +501,8 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
         ),
-        if (current.hebelResidence case final hebel?) _HebelResidenceBadge(hebel),
+        if (current.hebelResidence case final hebel?)
+          _HebelResidenceBadge(hebel),
         const SizedBox(height: 12),
         for (final program in current.programs) ...[
           _ProgramCard(
@@ -416,13 +525,36 @@ class _ConfirmedReceptionPageState extends State<ConfirmedReceptionPage> {
         Align(
           alignment: Alignment.centerRight,
           child: TextButton(
-            onPressed: loading ? null : _load,
+            onPressed: _inFlight ? null : _load,
             child: const Text('最新の状態に更新'),
           ),
         ),
       ],
     );
   }
+}
+
+/// 通信中の表示(結果が出るまで次の操作へ進まないことを示す)。
+class _InFlightBanner extends StatelessWidget {
+  const _InFlightBanner();
+
+  @override
+  Widget build(BuildContext context) => const Padding(
+    key: Key('reception-in-flight'),
+    padding: EdgeInsets.only(bottom: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LinearProgressIndicator(),
+        SizedBox(height: 4),
+        Text(
+          '通信中です。結果が表示されるまでお待ちください。',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xff5c6670)),
+        ),
+      ],
+    ),
+  );
 }
 
 /// HEBEL属性(受付での確認用。受付の操作には影響しない)。未知の値は原文を添えて目立たせる。
@@ -437,7 +569,9 @@ class _HebelResidenceBadge extends StatelessWidget {
       key: const Key('reception-hebel-residence'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: hebel.unknown ? const Color(0xffffe8e8) : const Color(0xffeef3f8),
+        color: hebel.unknown
+            ? const Color(0xffffe8e8)
+            : const Color(0xffeef3f8),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
@@ -558,14 +692,44 @@ class _ProgramCardState extends State<_ProgramCard> {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
+              if (timeWindowNotice(time, DateTime.now()) case final notice?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    notice,
+                    key: const Key('reception-time-notice'),
+                    style: const TextStyle(
+                      color: Color(0xffb54708),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
               TextField(
                 controller: controller,
                 keyboardType: TextInputType.number,
+                enabled: !widget.busy,
+                onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   labelText: '来場人数',
                   suffixText: '名',
                 ),
               ),
+              if (overPlannedNotice(
+                    int.tryParse(controller.text.trim()) ?? 0,
+                    program.plannedCount,
+                  )
+                  case final notice?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    notice,
+                    key: const Key('reception-over-planned'),
+                    style: const TextStyle(
+                      color: Color(0xffb54708),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
               if (inputError != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),

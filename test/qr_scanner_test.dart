@@ -6,6 +6,7 @@
 //  - カメラアダプタの状態遷移(open/close・検出の伝播・エラー分類)は、[WebQrCameraView]に[WebCameraGateway]の
 //    fake実装を注入して検証する(実カメラ〈getUserMedia・<video>・BarcodeDetector〉は実ブラウザが無いと動かせないため、
 //    playsInline/muted/autoplay・背面カメラ要求・連続decode抑止は静的検査〈ソーステキストの確認〉で担保する)。
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -33,14 +34,32 @@ class FakeCameraGateway implements WebCameraGateway {
   final Object? openError;
   int openCalls = 0;
   int closeCalls = 0;
+  bool detecting = true;
+  final detectingChanges = <bool>[];
   void Function(String rawValue)? onDetect;
+  void Function(WebCameraInterruption reason)? onInterrupted;
+
+  /// open()の完了を任意の時点まで遅らせる(起動中のclose・dispose競合の検証用)。
+  Completer<void>? openGate;
 
   @override
-  Future<void> open({required void Function(String rawValue) onDetect}) async {
+  Future<void> open({
+    required void Function(String rawValue) onDetect,
+    void Function(WebCameraInterruption reason)? onInterrupted,
+  }) async {
     openCalls++;
+    final gate = openGate;
+    if (gate != null) await gate.future;
     final error = openError;
     if (error != null) throw error;
     this.onDetect = onDetect;
+    this.onInterrupted = onInterrupted;
+  }
+
+  @override
+  void setDetecting(bool enabled) {
+    detecting = enabled;
+    detectingChanges.add(enabled);
   }
 
   @override
@@ -1128,7 +1147,7 @@ void main() {
       final source = File(
         'lib/confirmed/web_qr_camera_web.dart',
       ).readAsStringSync();
-      expect(source.contains('if (_detecting'), isTrue);
+      expect(source.contains('|| _decoding) return;'), isTrue);
     });
 
     test('QR decodeは標準BarcodeDetectorを優先し、無ければjsQR(自前配信・QR専用の小さいfallback)を使う。'
@@ -1195,7 +1214,11 @@ void main() {
             ).indexOf('Future<_FrameDecoder> _resolveFrameDecoder()'),
           );
       expect(
-        resolver.contains('WebCameraException(QrCameraProblem.generic)'),
+        resolver.contains(
+              RegExp(
+                r"WebCameraException\(\s*QrCameraProblem\.generic,\s*reason: 'decoder-unavailable'",
+              ),
+            ),
         isTrue,
       );
     });
@@ -1213,7 +1236,7 @@ void main() {
         final decoderLine = body.indexOf(
           '_decoder = await _resolveFrameDecoder();',
         );
-        final videoLine = body.indexOf('final video = web.HTMLVideoElement()');
+        final videoLine = body.indexOf('final video = _sharedVideo;');
         // decoderを決めた直後(BarcodeDetector/jsQRのどちらであっても)、同じ手順でvideo/previewを作る。
         expect(decoderLine, greaterThan(-1));
         expect(videoLine, greaterThan(decoderLine));

@@ -354,7 +354,11 @@ test("Phase 1B: イベント単位の認可はresolver必須で、guardはクラ
   assert.ok(guard.length > 200);
   assert.doesNotMatch(guard, /request\.data\.(role|eventRole|systemAdmin|uid)|data\.role|auth\.token/, "本文・トークンのrole等を読まない");
   assert.match(guard, /const \{uid\} = requireAuthenticated\(request\)/);
-  assert.match(guard, /getEventAccess\(database, uid, scope\.eventId\)/, "判定はevent_access.js(Firestore正本)");
+  // 判定はevent_access.js(Firestore正本: accessRoles・eventAssignments)。速度のため読み取りは並行して始めるが、判定の順序は従来どおり。
+  assert.match(guard, /loadGlobalRole\(database, uid\)/, "判定はevent_access.js(Firestore正本)");
+  assert.match(guard, /getAssignment\(database, scope\.eventId, uid\)/, "判定はevent_access.js(Firestore正本)");
+  assert.ok(guard.indexOf("ROLE_ADMIN) return") < guard.indexOf("const scope = await scopeRead"), "adminの判定が先");
+  assert.ok(guard.indexOf('scope.kind === "invalid"') < guard.indexOf("const assignment = await assignmentRead"), "対象の確定がrank判定より先");
   const define = authSource.slice(authSource.indexOf("function confirmedEventCallable("));
   assert.match(define, /Object\.values\(eventScopes\(\)\)\.includes\(resolver\)/, "resolverはevent_scope.jsの一覧だけ");
   assert.match(define, /defineCallable\(eventGuard\(access, resolver\), handler, options\)/, "guardつきのdefineCallable(ハンドラより前にguard)");
