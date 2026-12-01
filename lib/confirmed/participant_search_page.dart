@@ -1,3 +1,4 @@
+import 'walk_in_page.dart';
 // 参加者検索・正式QR表示(改修B)と、QRを使わない直接受付(改修C)。
 //
 // ■ 検索: 氏名・ふりがな・申込番号・メールアドレスの一部を入力すると、候補がすぐ表示される(ひらがな/カタカナ・全角/半角・
@@ -31,11 +32,13 @@ class ParticipantSearchRoute extends StatelessWidget {
   ParticipantSearchRoute({
     super.key,
     required this.eventId,
+    this.initialWalkIn = false,
     AuthClient? authClient,
     this.accessService,
   }) : authClient = authClient ?? FirebaseAuthClient();
 
   final String? eventId;
+  final bool initialWalkIn;
   final AuthClient authClient;
   final AccessService? accessService;
 
@@ -44,6 +47,7 @@ class ParticipantSearchRoute extends StatelessWidget {
     final id = (eventId ?? '').trim();
     Widget page({required bool canManageTests}) => ParticipantSearchPage(
       eventId: id,
+      initialWalkIn: initialWalkIn,
       canManageTests: canManageTests,
       service: CallableParticipantSearchService(authClient: authClient),
       receptionService: CallableReceptionService(authClient: authClient),
@@ -77,6 +81,7 @@ class ParticipantSearchPage extends StatefulWidget {
   const ParticipantSearchPage({
     super.key,
     required this.eventId,
+    this.initialWalkIn = false,
     required this.service,
     required this.receptionService,
     this.canManageTests = false,
@@ -84,6 +89,7 @@ class ParticipantSearchPage extends StatefulWidget {
   });
 
   final String eventId;
+  final bool initialWalkIn;
 
   /// 社内テスト参加者の指定・解除を表示する(イベント管理者以上)。
   final bool canManageTests;
@@ -103,6 +109,19 @@ class _ParticipantSearchPageState extends State<ParticipantSearchPage> {
   bool _loading = false;
   String? _error;
   SearchResult? _result;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialWalkIn) WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _register(); });
+  }
+  Future<void> _register() async {
+            final id = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => WalkInPage(eventId:widget.eventId,service:widget.service as CallableParticipantSearchService)));
+            if (id != null && mounted) {
+              await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ParticipantDetailPage(
+                eventId:widget.eventId, participantId:id,service:widget.service,receptionService:widget.receptionService,canManageTests:widget.canManageTests)));
+            }
+          }
 
   @override
   void dispose() {
@@ -180,6 +199,8 @@ class _ParticipantSearchPageState extends State<ParticipantSearchPage> {
       appBar: AppBar(
         title: const Text('参加者検索・QR表示'),
         backgroundColor: Colors.white,
+        actions: [if (widget.service is CallableParticipantSearchService) TextButton(
+          onPressed: _register, child:const Text('当日参加者登録'))],
       ),
       body: Align(
         alignment: Alignment.topCenter,

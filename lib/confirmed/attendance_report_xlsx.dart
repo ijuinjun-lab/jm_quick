@@ -167,8 +167,10 @@ AttendanceReportFile buildAttendanceReportXlsx(
     eventStartAt: eventStartAt, eventEndAt: eventEndAt);
   final names = _programNames(report.programs);
   final withOrigins = report.participants.any((p) => p.programs.any((a) => a.notificationType != null));
+  final withWalkIn = report.participants.any((p) => p.registrationType == 'walkIn');
   final columns = <XlsxColumn>[
     (header: '取込回', width: 8),
+    if (withWalkIn) (header: '登録区分', width: 14),
     (header: '氏名', width: 18),
     (header: 'かな', width: 18),
     (header: 'メールアドレス', width: 32),
@@ -193,6 +195,7 @@ AttendanceReportFile buildAttendanceReportXlsx(
     for (final p in report.participants)
       [
         p.importSequence,
+        if (withWalkIn) p.registrationType == 'walkIn' ? '当日参加' : '事前登録',
         p.name,
         p.kana,
         p.email,

@@ -79,6 +79,7 @@ function aggregateMonitor(report, {testParticipantIds = []} = {}) {
 
   const attributes = ATTRIBUTE_DEFINITIONS.filter((d) => d.usedBy(targets.map((t) => t.row)));
   const total = bucket("全体");
+  const advance = bucket("事前登録者"), walkIn = bucket("当日参加者");
   const programs = new Map();
   const slots = new Map();
   const attributeBuckets = attributes.map((d) => ({key: d.key, label: d.label,
@@ -99,6 +100,7 @@ function aggregateMonitor(report, {testParticipantIds = []} = {}) {
 
   for (const {row, qualifications} of targets) {
     add(total, qualifications);
+    add(row.registrationType === "walkIn" ? walkIn : advance, qualifications);
     attributes.forEach((definition, index) => {
       const category = definition.categoryOf(row);
       add(attributeBuckets[index].categories.find((c) => c.key === category), qualifications);
@@ -121,6 +123,7 @@ function aggregateMonitor(report, {testParticipantIds = []} = {}) {
   const byOrder = (a, b) => (order.get(a.programId) ?? 9999) - (order.get(b.programId) ?? 9999) || a.label.localeCompare(b.label, "ja", {numeric: true});
   return {
     total,
+    ...(walkIn.applications ? {advance, walkIn} : {}),
     programs: [...programs.values()].sort(byOrder),
     slots: [...slots.entries()].sort(([a], [b]) => a.localeCompare(b, "ja", {numeric: true})).map(([, v]) => v),
     attributes: attributeBuckets,

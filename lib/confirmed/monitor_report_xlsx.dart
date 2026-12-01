@@ -54,6 +54,7 @@ Uint8List buildMonitorReportXlsx({
   ];
   final t = summary.total;
   final notes = <List<Object?>>[
+    for (final m in registrationMetrics(summary)) [m.$1,m.$2,'人数はプログラム別延べ人数。来場率の分母は事前参加確定申込件数'],
     ['有効申込件数', t.applications, '申込者単位（取消された参加資格・社内テスト参加者を除く）'],
     ['参加予定人数（延べ）', t.planned, '同伴者を含む、プログラム別の予定人数の合計'],
     [
@@ -63,7 +64,7 @@ Uint8List buildMonitorReportXlsx({
     ],
     ['受付済み件数', t.checked, 'いずれかのプログラムを受付済みの申込者'],
     ['未受付件数', t.unchecked, 'どのプログラムも未受付の申込者'],
-    ['受付率（%）', t.rate, '受付済み件数 ÷ 有効申込件数'],
+    if (summary.walkIn == null) ['受付率（%）', t.rate, '受付済み件数 ÷ 有効申込件数'],
   ];
   return buildXlsxWorkbook([
     XlsxSheet(

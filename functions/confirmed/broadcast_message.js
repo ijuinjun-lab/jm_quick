@@ -121,12 +121,14 @@ async function collectBroadcastRecipients(db, eventId, event, participantId = nu
   const tests = new Set(await loadTestParticipantIds(db, eventId));
   let testExcludedCount = 0;
   let audienceExcludedCount = 0;
+  let missingEmailCount = 0;
   for (const id of eligible.targets.filter((id) => (!participantId || id === participantId) && !skip.has(id))) {
     if (tests.has(id)) { testExcludedCount += 1; continue; }
     const p = (await db.collection('participants').doc(id).get()).data();
     const attendances = await loadAttendances(db, id, eventId);
     if (!attendances.length) continue;
     if (!matchesAudience(audience, {...p, participantId: id}, attendances, eventId, event)) { audienceExcludedCount += 1; continue; }
+    if (!String(p.email || '').trim()) { missingEmailCount += 1; continue; }
     const items = buildProgramItems({programs: mailPrograms(eventId, event), attendances, eventId, participantId: id});
     const safetyFingerprint = digest([id, p.status, p.name, p.email?.trim().toLowerCase(), p.publicId,
       attendances.map(qualification).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
@@ -135,7 +137,7 @@ async function collectBroadcastRecipients(db, eventId, event, participantId = nu
       safetyFingerprint, target: true, valid: items.problems.length === 0 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email || '')});
   }
   // adminExcludedCount is metadata only; it is not part of the delivery fingerprint (legacy fingerprints stay identical).
-  return {recipients, targets: recipients.map((r) => r.participantId), fingerprint: digest(recipients),
+  return {missingEmailCount, recipients, targets: recipients.map((r) => r.participantId), fingerprint: digest(recipients),
     excludedCount: eligible.totalParticipants - recipients.length,
     ...(skip.size ? {adminExcludedCount: eligible.targets.filter((id) => (!participantId || id === participantId) && skip.has(id)).length} : {}),
     ...(testExcludedCount ? {testExcludedCount} : {}), ...(audience ? {audienceExcludedCount} : {})};

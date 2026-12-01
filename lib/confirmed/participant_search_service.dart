@@ -215,6 +215,20 @@ class CallableParticipantSearchService implements ParticipantSearchService {
     });
   }
 
+  Future<Map<String, dynamic>> walkIn(String name, Map<String, dynamic> data) async {
+    try { return await _call(name, data); }
+    on ReceptionException catch(e) {
+      final message = switch(e.code) {
+        'event-ended' => '終了済みイベントには登録できません。',
+        'invalid-program-slot' => 'プログラム・時間枠が変更されました。画面を開き直してください。',
+        'request-conflict' => 'この操作は既に登録済みです。参加者検索から登録結果を確認してください。',
+        'invalid-email' => 'メールアドレスを確認してください。未登録の場合は空欄にしてください。',
+        _ => e.message,
+      };
+      throw ReceptionException(message,code:e.code,uncertain:e.uncertain,notAllowed:e.notAllowed);
+    }
+  }
+
   Future<Map<String, dynamic>> _call(
     String name,
     Map<String, dynamic> data,

@@ -124,6 +124,7 @@ const _personColumns = <XlsxColumn>[
   (header: '申込番号', width: 12),
   (header: 'メールアドレス', width: 34),
   (header: '参加者属性', width: 30),
+  (header: '登録区分', width: 14),
 ];
 
 List<Object?> _personCells(AttendanceReportParticipant p) => [
@@ -132,6 +133,7 @@ List<Object?> _personCells(AttendanceReportParticipant p) => [
   p.sourceReference,
   p.email,
   p.hebelLabel ?? '',
+  p.registrationType == 'walkIn' ? '当日参加' : '事前登録',
 ];
 
 List<String> _title(String name, RosterData data, DateTime now, String note) =>
@@ -333,6 +335,23 @@ Uint8List buildFinalAttendanceReport(RosterData data, DateTime now) {
     ['除外した社内テスト参加者', data.excludedTests, '件', '集計に含めていない'],
     ['除外したその他の申込者', data.excludedOther, '件', '無効・取込未確定・有効な参加資格なし'],
   ];
+  final advance = people.where((p) => p.participant.registrationType != 'walkIn').toList();
+  final walkIn = people.where((p) => p.participant.registrationType == 'walkIn').toList();
+  if (walkIn.isNotEmpty) {
+    final checked = advance.where((p) => p.qualifications.any((q) => q.checkedIn)).length;
+    rows.removeWhere((r) => r.first == '来場率');
+    rows.insertAll(0,[
+      ['事前参加確定申込件数',advance.length,'件','当日参加を除く'],
+      ['事前参加予定人数',sum(advance.map((p) => p.plannedTotal)),'名','プログラム別延べ人数'],
+      ['事前登録者の実来場申込件数',checked,'件','いずれか受付済み'],
+      ['事前登録者の実来場人数',sum(advance.map((p) => p.attendedTotal)),'名','プログラム別延べ人数'],
+      ['事前登録者の来場率',advance.isEmpty ? null : (checked*1000/advance.length).round()/10,'%','事前実来場申込件数 ÷ 事前参加確定申込件数'],
+      ['当日参加申込件数',walkIn.length,'件','当日参加のみ'],
+      ['当日参加者の実来場人数',sum(walkIn.map((p) => p.attendedTotal)),'名','プログラム別延べ人数'],
+      ['全実来場申込件数',attendees.length,'件','事前登録＋当日参加'],
+      ['全実来場人数',sum(people.map((p) => p.attendedTotal)),'名','プログラム別延べ人数'],
+    ]);
+  }
   final programRows = <List<Object?>>[];
   final slotRows = <List<Object?>>[];
   for (final program in data.report.programs) {

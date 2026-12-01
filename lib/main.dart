@@ -109,6 +109,7 @@ Widget resolveRoute(Uri uri) => switch (uri.path) {
   // 主催者向けモニターの閲覧(改修E。ログイン不要・閲覧専用)。tokenはURLのフラグメント(#以降)にだけあり、サーバーのログに残らない。
   '/m' => MonitorPage(token: Uri.base.fragment),
   // 参加者検索・正式QR表示・QRなし直接受付(改修B・C。対象イベントの受付スタッフ以上)。
+  '/console/walk-in' => ParticipantSearchRoute(eventId: uri.queryParameters['eventId'],initialWalkIn:true),
   '/console/participants' => ParticipantSearchRoute(
     eventId: uri.queryParameters['eventId'],
   ),

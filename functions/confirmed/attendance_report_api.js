@@ -71,6 +71,7 @@ function buildAttendanceReport({eventId, event, participants, batches, attendanc
     });
     return {
       participantId: id,
+      registrationType: p.registrationType === "walkIn" ? "walkIn" : "advance",
       importSequence: batch && batch.eventId === eventId && Number.isInteger(batch.sequence) ? batch.sequence : null,
       batchCommitted: batchId === null ? null : Boolean(batch) && batch.eventId === eventId && batch.status === "committed",
       // 取込回の通知種別(項目の無い既存の取込回・取込回の無い参加者は通常当選)

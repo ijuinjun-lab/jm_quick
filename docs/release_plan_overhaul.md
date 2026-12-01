@@ -130,3 +130,32 @@
   - 旧モニター（Cloud Run）の revision は `00006-94c` のまま
 - 対象外（指示どおり）：共用mail-api（jm-event-entry）と `MAIL_ALLOWED_FROM` は変更していない
 - 次：`docs/device_test_overhaul.md` に沿って、テスト専用イベントでの検証と実機検証を行う（未実施）
+
+## 2026-12-01 当日参加者登録の追加分（未deploy）
+
+この追加作業では共用mail-apiを変更・deployしない。本文の以前の総合改修の公開計画と今回の承認範囲は分けて扱う。
+
+- 新規Functions：`getConfirmedWalkInOptions`、`registerConfirmedWalkIn`（イベントstaff以上）。export合計111本。
+- 変更する既存処理：参加者報告、モニター集計、一斉メールの宛先抽出／除外件数。依存関数を一部だけ取り残さないよう、総合改修のFunctions公開に含める。
+- Hosting：管理・スタッフ登録画面、区分モニター、名簿・Excel、メール未登録件数表示。
+- Firestore Rules／インデックス：今回の追加変更なし。新規コレクションなし。既存参加者の移行更新なし。
+- 定員設定がないイベントは「定員未設定・現場確認」の注意表示。既存イベント設定画面には定員編集UIがないため、公開前に運用上の扱いを確認する。HEBEL以外の未導入属性は対象外。
+- 公開前に実機・実カメラ・Excel本体の確認が残る。終了済みイベントへの登録や実参加者への送信を検証に使わない。
+- ビルドは既存 `python3 scripts/build_web_release.py` で行う。実施ログ・残件は `docs/overhaul_20261130.md` の2026-12-01追加節を参照。
+- 今回の依頼は実装・検証まで。本番deployは承認後に別途実施する。
+
+## 当日登録の公開実施方針（2026-12-01、今回の承認）
+
+今回の指示により、当日登録追加分のcommit・push・本番公開を実施する。過去の「全Functions」「Rules」「mail-api」の公開手順を今回の対象には広げない。追加開発はしない。
+
+- Hosting：検証済み `build/web`（main.dart.js SHA256 `9025cfb2b1bcc4e9ad17a43cffbffac8aa01c3baf9460e883b6e42bb88e65649`）。再ビルドせず、既存検証ログと `--verify-only` を確認する。
+- Functions：次の15本のみ。新規2本、既存更新13本。既存当選メールの手動処理は `winner-` のジョブに限定され、今回の一斉メール対象抽出変更を呼ばないため対象外。
+  - 登録：`getConfirmedWalkInOptions`, `registerConfirmedWalkIn`
+  - 区分集計：`getConfirmedAttendanceReport`, `getConfirmedMonitorReport`, `getConfirmedMonitorSummary`
+  - 一斉メール対象・確認・開始：`getConfirmedBroadcastSettings`, `previewConfirmedBroadcastMail`, `startConfirmedBroadcastDelivery`, `listConfirmedBroadcastTargets`
+  - 配送回復時の対象再照合：`getConfirmedBroadcastRecovery`, `confirmConfirmedBroadcastRecovery`
+  - 予約時／開始時の対象抽出：`createConfirmedBroadcastSchedule`, `updateConfirmedBroadcastSchedule`, `sendConfirmedBroadcastScheduleNow`
+  - 既存定期処理の対象再照合：`sweepConfirmedMailDelivery`
+- Rules／インデックス：差分なし、deployしない。その他のFunctions・共用mail-api・他JMシステムもdeployしない。
+- 終了済みイベントの参加者・資格・受付履歴・メール履歴は読み取りによる件数／ハッシュで公開前後を照合する。書込みを伴う本番スモークテストは実施しない。
+- `docs/device_test_overhaul.md` に当日登録の実機検証項目を追加。NETWORK技術引継ぎ資料は同じコミットに保全する。

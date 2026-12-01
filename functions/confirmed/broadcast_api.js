@@ -212,7 +212,7 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
   async function targets({data}) {
     parse(data, ['draft']); const db = getDb();
     const p = await prepare(db, data);
-    return {recipients: p.recipients, targetCount: p.targets.length, excludedCount: p.excludedCount,
+    return {missingEmailCount: p.missingEmailCount || 0, recipients: p.recipients, targetCount: p.targets.length, excludedCount: p.excludedCount,
       adminExcludedCount: p.adminExcludedCount || 0, testExcludedCount: p.testExcludedCount || 0,
       audienceExcludedCount: p.audienceExcludedCount || 0, confirmation: p.confirmation};
   }

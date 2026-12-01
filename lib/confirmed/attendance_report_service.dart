@@ -96,6 +96,7 @@ class AttendanceReportParticipant {
     this.hebelLabel,
     this.hebelRawValue,
     this.sourceReference = '',
+    this.registrationType = 'advance',
   });
 
   factory AttendanceReportParticipant.fromJson(Map<String, dynamic> json) {
@@ -118,6 +119,7 @@ class AttendanceReportParticipant {
       hebelLabel: hebel?['label'] as String?,
       hebelRawValue: hebel?['rawValue'] as String?,
       sourceReference: json['sourceReference'] as String? ?? '',
+      registrationType: json['registrationType'] == 'walkIn' ? 'walkIn' : 'advance',
       programs: programs is List
           ? [
               for (final p in programs)
@@ -132,6 +134,7 @@ class AttendanceReportParticipant {
 
   /// 申込番号(取込元の受付番号。無ければ空)。
   final String sourceReference;
+  final String registrationType;
 
   /// 取込回(第n回のn)。取込回の無い参加者はnull。
   final int? importSequence;

@@ -918,6 +918,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                 if (audienceTargets != null)
                   Text(
                     '条件・除外を反映した送信予定：${audienceTargets!['targetCount']}申込'
+                    '（メール未登録${audienceTargets!["missingEmailCount"] ?? 0}件は送信対象外）'
                     '${(audienceTargets!['testExcludedCount'] ?? 0) > 0 ? '（社内テスト参加者${audienceTargets!['testExcludedCount']}申込を除く）' : ''}'
                     '${(audienceTargets!['audienceExcludedCount'] ?? 0) > 0 ? '（条件に当てはまらない${audienceTargets!['audienceExcludedCount']}申込を除く）' : ''}',
                     key: const Key('broadcastAudienceCount'),

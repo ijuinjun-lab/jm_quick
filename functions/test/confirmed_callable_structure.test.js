@@ -290,6 +290,8 @@ const AUTHORIZATION_MAP_PHASE_1B = {
   // 改修B: 参加者検索・正式QR表示(読み取り専用。受付スタッフ以上。直接受付は上の受付APIを使う)
   searchConfirmedParticipants: E_STAFF,
   getConfirmedParticipantCard: E_STAFF,
+  getConfirmedWalkInOptions: E_STAFF,
+  registerConfirmedWalkIn: E_STAFF,
   // 改修E・F: 社内テスト参加者の指定、主催者モニターの管理(イベント管理者以上)と閲覧(公開)
   getConfirmedTestParticipants: E_MANAGER,
   setConfirmedTestParticipant: E_MANAGER,
@@ -354,7 +356,7 @@ test("Phase 1B: 全exportの入口・認可レベル・対象イベントのreso
   const current = Object.fromEntries(exportsInIndex.map(({name, rhs}) => [name, authorizationOf(rhs)]));
   assert.deepEqual(current, AUTHORIZATION_MAP_PHASE_1B);
   // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本 + 手動配信確認2本 + 一斉メール下書き保存1本
-  assert.equal(exportsInIndex.length, 109); // 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
+  assert.equal(exportsInIndex.length, 111); // 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
 });
 
 test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていない(残すのはlegacyの明示allowlistだけ)", () => {

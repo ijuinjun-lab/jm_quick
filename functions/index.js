@@ -1131,3 +1131,9 @@ exports.updateLegacyAttendedCount = confirmedCallable("staffOrAdmin", legacyApi.
 exports.getLegacyParticipantPage = publicCapabilityCallable(limitedByParticipant(VIEW_LIMITS, legacyApi.getParticipantPage), PUBLIC_SECRETS);
 exports.confirmLegacyParticipation = publicCapabilityCallable(limitedByParticipant(UPDATE_LIMITS, legacyApi.confirmParticipation), PUBLIC_SECRETS);
 exports.answerLegacyReconfirmation = publicCapabilityCallable(limitedByParticipant(UPDATE_LIMITS, legacyApi.answerReconfirmation), PUBLIC_SECRETS);
+
+// 当日登録は対象イベントのログイン済み受付スタッフ以上。受付キーには公開しない。
+const {createWalkInApi} = require('./confirmed/walk_in_api');
+const walkInApi = createWalkInApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp()});
+exports.getConfirmedWalkInOptions = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, walkInApi.options);
+exports.registerConfirmedWalkIn = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, walkInApi.register);

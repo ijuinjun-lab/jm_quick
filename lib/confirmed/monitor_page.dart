@@ -267,6 +267,7 @@ class _MonitorPageState extends State<MonitorPage> {
                 spacing: 12,
                 runSpacing: 12,
                 children: [
+                  for (final m in registrationMetrics(summary)) _Card(m.$1,'${m.$2 ?? "—"}', '人数はプログラム別延べ人数'),
                   _Card('有効申込件数', '${_num(total.applications)}件', '申込者単位'),
                   _Card(
                     '参加予定人数',
@@ -276,7 +277,7 @@ class _MonitorPageState extends State<MonitorPage> {
                   _Card('実来場人数', '${_actual(total)}名', '受付した実人数の延べ人数'),
                   _Card('受付済み件数', '${_num(total.checked)}件', 'いずれかのプログラムを受付済み'),
                   _Card('未受付件数', '${_num(total.unchecked)}件', 'どのプログラムも未受付'),
-                  _Card('受付率', _rate(total), '受付済み件数 ÷ 有効申込件数'),
+                  if (summary.walkIn == null) _Card('受付率', _rate(total), '受付済み件数 ÷ 有効申込件数'),
                 ],
               ),
               const SizedBox(height: 20),

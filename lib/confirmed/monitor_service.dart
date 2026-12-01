@@ -70,6 +70,8 @@ class MonitorSlotAttribute {
 class MonitorSummary {
   const MonitorSummary({
     required this.total,
+    this.advance,
+    this.walkIn,
     required this.programs,
     required this.slots,
     required this.attributes,
@@ -86,6 +88,8 @@ class MonitorSummary {
       total: MonitorBucket.fromJson(
         Map<String, dynamic>.from(json['total'] as Map? ?? const {}),
       ),
+      advance: json['advance'] is Map ? MonitorBucket.fromJson(Map<String,dynamic>.from(json['advance'])) : null,
+      walkIn: json['walkIn'] is Map ? MonitorBucket.fromJson(Map<String,dynamic>.from(json['walkIn'])) : null,
       programs: buckets(json['programs']),
       slots: buckets(json['slots']),
       attributes: list(json['attributes'])
@@ -110,6 +114,7 @@ class MonitorSummary {
   }
 
   final MonitorBucket total;
+  final MonitorBucket? advance, walkIn;
   final List<MonitorBucket> programs;
   final List<MonitorBucket> slots;
   final List<MonitorAttribute> attributes;
@@ -362,4 +367,16 @@ class CallableMonitorAdminService implements MonitorAdminService {
     }
     throw CallableReceptionService.errorFrom(response.statusCode, decoded);
   }
+}
+
+// 事前登録者の分母を固定した区分集計。人数は既存仕様どおりプログラム別延べ人数。
+List<(String,num?)> registrationMetrics(MonitorSummary s) {
+  final a=s.advance, w=s.walkIn;
+  if(a==null || w==null) return [];
+  return [
+    ('事前参加確定申込件数',a.applications),('事前参加予定人数',a.planned),
+    ('事前登録者の実来場申込件数',a.checked),('事前登録者の実来場人数',a.actual),
+    ('事前登録者の来場率（%）',a.rate),('当日参加申込件数',w.applications),
+    ('当日参加者の実来場人数',w.actual),('全実来場申込件数',s.total.checked),('全実来場人数',s.total.actual),
+  ];
 }
