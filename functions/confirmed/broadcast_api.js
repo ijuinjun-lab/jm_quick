@@ -1,9 +1,23 @@
 const {loadConfirmedEvent} = require('./winner_mail_api');
-const {broadcastSnapshot, collectBroadcastRecipients, composeBroadcastMailFor, digest, fail, excludedOf, testCandidateReasons} = require('./broadcast_message');
+const {broadcastSnapshot, collectBroadcastRecipients, composeBroadcastMailFor, digest, fail, excludedOf, audienceOf, testCandidateReasons} = require('./broadcast_message');
+const {loadTestParticipantIds} = require('./test_participants_api');
 const {JOB} = require('./send_jobs');
 const {transactionalReader} = require('./reminder_recovery');
 const iso = (v) => v?.toDate?.().toISOString() || null;
-function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUrl, winnerSendApi}) {
+function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUrl, winnerSendApi, getTransport = null}) {
+  // 認証済みFromアドレスの一覧(mail-api)。mail-apiが未対応・取得できない場合は、既定のFromだけ(送信元の指定は使えない)。
+  async function senders() {
+    if (!getTransport) return {supported: false, defaultFrom: null, allowedFrom: []};
+    try { return await getTransport().senders(); } catch (_) { return {supported: false, defaultFrom: null, allowedFrom: []}; }
+  }
+  // 送信元を指定した原稿は、mail-apiが認証済みとして許可しているFromだけを使える(mail-api側でも拒否する。二重の確認)。
+  async function assertSender(snapshot) {
+    const sender = snapshot.sender;
+    if (!sender || (!sender.fromEmail && !sender.replyTo)) return;
+    const list = await senders();
+    if (!list.supported) fail('sender-not-supported');
+    if (sender.fromEmail && !list.allowedFrom.includes(sender.fromEmail)) fail('sender-not-allowed');
+  }
   const {engine, worker} = winnerSendApi;
   function parse(data, keys = []) {
     if (!data || typeof data !== 'object' || Array.isArray(data) || !/^[A-Za-z0-9_-]{1,128}$/.test(data.eventId || '') ||
@@ -53,7 +67,30 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
     }).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     const saved = await draftRef(db, data.eventId).get();
     const savedDraft = saved.exists ? {...saved.data().draft, revision: saved.data().revision, updatedBy: saved.data().updatedBy, updatedAt: iso(saved.data().updatedAt)} : null;
-    return {...targets, batchCounts, history, testCandidates, savedDraft};
+    // 送信対象の絞り込みの選択肢(改修G): プログラム・時間枠・属性と、それぞれの対象者数(重複なしの申込者数)
+    const programNames = new Map((event.programs || []).map((p) => [p.programId, p.name]));
+    const slotCounts = new Map();
+    const programCounts = new Map();
+    for (const r of targets.recipients) {
+      for (const p of r.programs) {
+        programCounts.set(p.programId, (programCounts.get(p.programId) || 0) + 1);
+        const key = JSON.stringify([p.programId, p.timeText || '']);
+        slotCounts.set(key, (slotCounts.get(key) || 0) + 1);
+      }
+    }
+    const categoryOf = (p) => { const raw = p?.hebelResidence; return !raw ? 'missing' : ['hebelHaus', 'hebelMaison', 'none', 'unset'].includes(raw.category) ? raw.category : 'unknown'; };
+    const attributeCounts = {};
+    for (const r of targets.recipients) {
+      const c = categoryOf(participantById.get(r.participantId));
+      attributeCounts[c] = (attributeCounts[c] || 0) + 1;
+    }
+    const audienceOptions = {
+      programs: [...programCounts].map(([programId, count]) => ({programId, name: programNames.get(programId) || programId, count})),
+      slots: [...slotCounts].map(([key, count]) => { const [programId, timeText] = JSON.parse(key); return {programId, name: programNames.get(programId) || programId, timeText, count}; }),
+      attributes: targets.recipients.some((r) => participantById.get(r.participantId)?.hebelResidence) ? {hebelResidence: attributeCounts} : {},
+    };
+    const testParticipantIds = await loadTestParticipantIds(db, data.eventId);
+    return {...targets, batchCounts, history, testCandidates, savedDraft, audienceOptions, testParticipantIds, senders: await senders()};
   }
   // Saved drafts are admin text only: no participant data changes, no job, no delivery, no schedule.
   const draftRef = (db, eventId) => db.collection('broadcastDrafts').doc(eventId);
@@ -62,7 +99,7 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
     const {event} = await loadConfirmedEvent(db, data.eventId);
     broadcastSnapshot(data.eventId, event, data.draft);
     if (!Number.isInteger(data.expectedRevision) || data.expectedRevision < 0) fail('invalid-request');
-    const draft = Object.fromEntries(Object.entries(data.draft).filter(([k]) => ['subject', 'body', 'includeDetails', 'includeQr', 'closingBody', 'excludedParticipantIds'].includes(k)));
+    const draft = Object.fromEntries(Object.entries(data.draft).filter(([k]) => ['subject', 'body', 'includeDetails', 'includeQr', 'closingBody', 'excludedParticipantIds', 'audience', 'format', 'sender'].includes(k)));
     return db.runTransaction(async (tx) => {
       const ref = draftRef(db, data.eventId), old = await tx.get(ref);
       const revision = old.exists ? old.data().revision : 0;
@@ -74,12 +111,13 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
   async function prepare(db, data) {
     const {event} = await loadConfirmedEvent(db, data.eventId);
     const snapshot = broadcastSnapshot(data.eventId, event, data.draft);
-    const targets = await collectBroadcastRecipients(db, data.eventId, event, null, excludedOf(snapshot));
+    const targets = await collectBroadcastRecipients(db, data.eventId, event, null, excludedOf(snapshot), audienceOf(snapshot));
     return {snapshot, ...targets, confirmation: digest([snapshot, targets.fingerprint])};
   }
   async function preview({data}) {
     parse(data, ['draft', 'participantId']); const db = getDb();
     const p = await prepare(db, data);
+    await assertSender(p.snapshot);
     if (!p.targets.includes(data.participantId)) fail('participant-not-target');
     const participant = (await db.collection('participants').doc(data.participantId).get()).data();
     const rendered = await composeBroadcastMailFor({db, snapshot: p.snapshot, participantId: data.participantId, participant, appBaseUrl: getAppBaseUrl(), generateQrPng});
@@ -92,6 +130,10 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
     if (!/^[A-Za-z0-9_-]{20,100}$/.test(data.operationId || '') || data.recipientsConfirmed !== true || typeof data.confirmation !== 'string') fail('confirmation-required');
     const db = getDb(), jobId = `broadcast-${digest([data.eventId, data.operationId])}`;
     const ref = db.collection('sendJobs').doc(jobId);
+    {
+      const {event} = await loadConfirmedEvent(db, data.eventId);
+      await assertSender(broadcastSnapshot(data.eventId, event, data.draft));
+    }
     // Freeze the acknowledged population and content in a single consistent transaction.
     // The same operation ID always reaches the same snapshot, including interrupted preparation.
     const job = await db.runTransaction(async (tx) => {
@@ -166,6 +208,14 @@ function createBroadcastApi({getDb, serverTimestamp, generateQrPng, getAppBaseUr
       return {status: 'pending'};
     });
   }
-  return {settings, saveDraft, preview, start, getJob, resume, retry, recovery, confirmRecovery};
+  // 正式送信前の対象者確認(改修G): 絞り込み・除外を反映した宛先一覧と件数。本文は作らない(送信・書込みなし)。
+  async function targets({data}) {
+    parse(data, ['draft']); const db = getDb();
+    const p = await prepare(db, data);
+    return {recipients: p.recipients, targetCount: p.targets.length, excludedCount: p.excludedCount,
+      adminExcludedCount: p.adminExcludedCount || 0, testExcludedCount: p.testExcludedCount || 0,
+      audienceExcludedCount: p.audienceExcludedCount || 0, confirmation: p.confirmation};
+  }
+  return {settings, saveDraft, preview, start, getJob, resume, retry, recovery, confirmRecovery, targets, prepare, assertSender};
 }
 module.exports = {createBroadcastApi};

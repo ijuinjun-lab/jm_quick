@@ -141,3 +141,57 @@ Firestoreの1回の通信ごとに150msの遅延を加え、改修前後を同�
   1. `open -a "Microsoft Excel" file.xlsx` で開く。AppleScriptで直接開くと、サンドボックスのアクセス許可ダイアログで止まる
   2. `System Events` でExcelのウィンドウを調べ、subroleが`AXDialog`のウィンドウがあれば修復警告とみなす
   3. 必ず対照として、壊したファイル（シート名に半角コロン）で修復ダイアログが出ることを確かめてから判定する
+
+---
+
+## 7. 一斉メールの対象選択・送信元・予約送信（JM QUICK 改修G・H）
+
+- 対象選択：`functions/confirmed/broadcast_message.js` の `matchesAudience`
+  - 全員・実来場者・未来場者 × プログラム・時間枠・属性で絞り込む
+  - プログラムや時間枠を指定した場合は、その資格の受付状態で実来場・未来場を判定する
+  - 送信直前に、条件と社内テスト参加者の指定を確認し直し、合わなくなった人には送らない
+- 送信元：mail-apiに任意の `fromEmail`（許可リストだけ）・`replyTo` を追加した
+  - 送信側は、mail-apiの `/health` の features に `sender` が無ければ送信元指定つきのメールを送らない（fail-closed）
+  - 古い版は未知の項目を無視して既定のFromで送ってしまうため、この確認が必要
+- 予約送信：`functions/confirmed/broadcast_schedule_api.js`
+  - 既存の毎分の処理から `runDue()` を呼ぶ（新しいインフラなし）
+  - 予約の確定時に原稿を固定する
+  - 予約IDから送信ジョブIDを決める（何度開始してもジョブは1つ）
+  - 開始と取消は、同じ文書のtransactionで判定する
+  - 開始処理が中断した場合は、lease（5分）が切れてから同じジョブで再開する
+  - 予定時刻から許容時間（既定30分）を過ぎたものは送らずに「見送り」にする
+  - 対象者の決め方は「予約時に固定」と「送信時点で確定」を区別する
+- 検証（Emulator）：`functions/test/broadcast_extended.emulator.test.js` 13件
+  - 開始と取消の同時実行（6回）、同時実行した処理の二重開始なし、中断後の再開、遅延時の見送り、予約内容の固定、固定対象の変化
+
+## 8. JM EVENT NETWORK の既存実装との比較と反映仕様（2026-12-01 時点。NETWORKは読み取りのみで確認）
+
+確認したもの：`/Users/macbookair3/Desktop/JM_DEVELOPMENT/jm_event_network`（main・3fde78f。作業ツリーに未コミットの変更あり。触っていない）
+
+| 項目 | NETWORKの現状 | JM QUICKで検証した方式 | 反映の要否・仕様 |
+|---|---|---|---|
+| カメラ制御（受付・シールラリー） | `mobile_scanner` 7.1.4（Webはzxing-js）。`lib/ui/management_hierarchy_pages.dart`（受付、5520行付近）と `lib/ui/participant_portal_page.dart`（ブース読取＝シールラリー、1380行付近）が、画面ごとに `MobileScannerController` を作って破棄する | 自前の `<video>`（playsInline・muted・autoplay）と共有資源、`QrCameraController` | **要**。JM QUICKは、mobile_scannerのWeb版がiPhone Safariで黒画面になる不具合（playsinline未設定）で移行した。NETWORKはWebで同じパッケージを使うため、同じ問題とフリーズのおそれがある。1-4の手順で4ファイル＋Workerを移植する。シールラリーの「読んだらすぐ次」は `pause/resumeDetection` で実現する |
+| QR解析 | zxing-js（Webのメインスレッド。stagingで切替可能） | BarcodeDetector優先、jsQRはWeb Worker・縮小・dontInvert | **要**（上と同時に） |
+| メモリ管理 | 画面ごとにコントローラを生成・破棄 | ページ内で資源を1つにし、作り直さない | **要** |
+| 連続QR読み取り | `DetectionSpeed.noDuplicates` | 同一文字列1.5秒の抑止＋受付画面の間は解析停止 | **要** |
+| 受付の高速化 | Firestoreは asia-northeast1（Functionsと同じ地域）。`checkInParticipant`（functions/index.js 2812行付近）は、組織の確認→権限→参加者・イベント（並列）の順に待つ | 読み取りの並列化と `getAll` | **任意**。同じ地域なので1往復は数ms。効果は小さいため、実測してから判断する |
+| transaction内の並列読み取り | `checkInParticipant` のtransaction内で `Promise.all([tx.get, tx.get])` | `transaction_retry.js`（競合による中断だけをやり直す） | **要**。JM QUICKで負荷時に「Transaction is invalid or closed」が出た書き方と同じ。`retryTransaction` で包むか、`tx.getAll` 1回にまとめる |
+| 参加者検索・正式QR表示 | 受付に手動受付（`receptionMethod: manual`）がある | 検索（NFKC・かな正規化・15秒の候補共有）＋発行済みQRの表示 | **要検討**。検索の正規化と「発行済みQRを表示しても書き込まない」原則を共有する |
+| QRなし直接受付 | 手動受付あり（`reception_manual`） | 既存の受付APIをそのまま使い、同じ記録・履歴に残す | 方式は同じ。結果不明時の確認（自動で再送しない）を共有する |
+| 二重受付防止 | `checkedInAt` の有無でtransaction判定 | 同じ（資格単位） | 同等 |
+| リアルタイムモニター | 運営向けの概要画面（`event_operations_overview.dart`）。ログイン不要の主催者向けURLは無い | 5章 | **要検討**。`monitor_aggregate.js`（純粋関数）と30秒共有キャッシュの方式を移植できる |
+| 属性別集計 | 参加者情報の拡張あり（intelligence系） | `ATTRIBUTE_DEFINITIONS` | 必要に応じて |
+| Excel出力 | 取込（exhibitor_import）中心 | `xlsx_workbook.dart`・`safeSheetName`・Excel本体での確認手順 | **要**（出力を作る場合はシート名の安全化と本体での確認を必須にする） |
+| 実来場者限定メール | `participant_mail_targeting.js`・`organization_target_list_mail.js` | `matchesAudience`（受付状態での絞り込み、送信直前の再確認） | **要検討**。受付状態による絞り込みと送信直前の再確認を追加する |
+| 送信元 | `mail_sender_registry.js`（組織ごとの送信元・SendGrid認証済みドメイン）。専用mail-api（`jm-event-network-mail-api`、許可ドメイン） | 許可リスト＋features確認（fail-closed） | NETWORKの方が進んでいる。JM QUICK側が参考にできる |
+| 任意日時の予約送信 | `participant_reminder.js`（リマインドの `scheduledAtMillis`、onScheduleで期限判定） | 予約文書＋transactionで開始と取消を判定＋決まったジョブID＋遅延時の見送り | **要**。遅延時の扱い（無条件に送らない）と、取消・開始の競合の判定を1か所にする仕様を移植する |
+| 実機耐久試験 | 不明（docsに記録なし） | 1-7の手順（300〜500回連続・数時間・画面ロック・通信断） | **要**。同じ手順を受付とシールラリーの両方に適用する |
+
+**次の開発工程の進め方（提案）**
+1. NETWORKの作業ツリーにある未コミット変更の扱いを、NETWORKの担当工程で確定する（今回は触っていない）
+2. カメラ（受付・シールラリー）の置き換えを最優先にする
+   - 1章の4ファイル＋Workerを `lib/services/` へ移植し、`MobileScanner` の利用2か所を置き換える
+   - `mobile_scanner_registration_web.dart` と zxing-js の読み込みは、置き換えの完了後に外す
+3. `checkInParticipant` のtransactionを `retryTransaction` で包む
+4. 予約送信の安全性（開始・取消の競合、遅延時の見送り）を、`participant_reminder.js` の期限判定に追加する
+5. 実機耐久試験の手順を共通化する

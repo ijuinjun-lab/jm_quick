@@ -24,7 +24,8 @@ const LIMITS = Object.freeze({
   allowedAttachmentContentTypes: Object.freeze(["image/png"]),
   allowedDispositions: Object.freeze(["inline"]),
 });
-const FEATURES = Object.freeze(["html", "attachments"]);
+// sender: 任意の fromEmail(認証済みとして許可したアドレスだけ)・replyTo を受け付ける(2026-12 追加。後方互換)
+const FEATURES = Object.freeze(["html", "attachments", "sender"]);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ATTACHMENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -61,6 +62,14 @@ function parseAttachments(raw) {
   return result;
 }
 
+// 送信元として使ってよいアドレス: 既定のFrom(MAIL_FROM)と、MAIL_ALLOWED_FROM(カンマ区切り。SendGridで認証済みのアドレスだけを設定する)。
+// MAIL_ALLOWED_FROM が無ければ、既定のFromだけ(=従来どおり)。小文字で比較する。
+function allowedFromList(env = process.env) {
+  const base = cleanString(env.MAIL_FROM, 254).toLowerCase();
+  const extra = String(env.MAIL_ALLOWED_FROM || "").split(",").map((x) => x.trim().toLowerCase()).filter((x) => EMAIL_PATTERN.test(x));
+  return [...new Set([base, ...extra].filter((x) => EMAIL_PATTERN.test(x)))];
+}
+
 function createMailer(env = process.env, client = sgMail) {
   const apiKey = cleanString(env.SENDGRID_API_KEY, 512);
   const fromEmail = cleanString(env.MAIL_FROM, 254);
@@ -69,13 +78,15 @@ function createMailer(env = process.env, client = sgMail) {
   const defaultFromName = cleanString(env.MAIL_FROM_NAME || "JMイベント事務局", 100);
   const replyTo = cleanString(env.MAIL_REPLY_TO || fromEmail, 254);
   return {
-    async send({to, subject, text, senderName, html, attachments}) {
+    // overrideFrom・overrideReplyTo は、呼び出し側(app)で検証済みのときだけ渡される。無ければ従来と同じ。
+    async send({to, subject, text, senderName, html, attachments, overrideFrom, overrideReplyTo}) {
       const fromName = cleanString(senderName, 100) || defaultFromName;
-      console.log("SendGrid dispatch", {fromEmail, fromName});
+      const from = overrideFrom || fromEmail;
+      console.log("SendGrid dispatch", {fromEmail: from, fromName});
       const [response] = await client.send({
         to,
-        from: {email: fromEmail, name: fromName},
-        replyTo,
+        from: {email: from, name: fromName},
+        replyTo: overrideReplyTo || replyTo,
         subject,
         text,
         // html・attachmentsは指定されたときだけ付ける(指定なしなら従来と同じ内容をSendGridへ渡す)
@@ -102,10 +113,19 @@ function createApp({env = process.env, mailer} = {}) {
 
   // 呼出側(Functions)が、必要な機能を持つ版か送信前に確認できるようにする(旧版では features が無い=未対応)。
   app.get("/health", (_req, res) => res.json({ok: true, features: [...FEATURES], limits: LIMITS}));
-  app.post("/v1/mail/send", async (req, res) => {
+  const authorized = (req) => {
     const authorization = req.get("authorization") || "";
     const expected = `Bearer ${cleanString(env.MAIL_API_KEY, 512)}`;
-    if (!env.MAIL_API_KEY || !safeEqual(authorization, expected)) {
+    return Boolean(env.MAIL_API_KEY) && safeEqual(authorization, expected);
+  };
+  // 送信元として使えるアドレスの一覧(認証が必要。呼び出し側の画面で選択肢にする)
+  app.get("/v1/senders", (req, res) => {
+    if (!authorized(req)) return res.status(401).json({ok: false, error: "unauthorized"});
+    const list = allowedFromList(env);
+    return res.json({ok: true, defaultFrom: list[0] || null, allowedFrom: list});
+  });
+  app.post("/v1/mail/send", async (req, res) => {
+    if (!authorized(req)) {
       return res.status(401).json({ok: false, error: "unauthorized"});
     }
 
@@ -121,6 +141,21 @@ function createApp({env = process.env, mailer} = {}) {
     if (rawHtml !== undefined && (typeof rawHtml !== "string" || rawHtml.trim() === "" || rawHtml.length > LIMITS.maxHtmlChars)) {
       return res.status(400).json({ok: false, error: "invalid_mail"});
     }
+    // 任意: fromEmail(許可リストにあるものだけ)・replyTo。不正・未許可は400で拒否する(黙って既定のFromに置き換えない)。
+    let overrideFrom;
+    if (req.body?.fromEmail !== undefined) {
+      const candidate = cleanString(req.body.fromEmail, 254).toLowerCase();
+      if (!EMAIL_PATTERN.test(candidate) || !allowedFromList(env).includes(candidate)) {
+        return res.status(400).json({ok: false, error: "sender_not_allowed"});
+      }
+      overrideFrom = candidate;
+    }
+    let overrideReplyTo;
+    if (req.body?.replyTo !== undefined) {
+      const candidate = cleanString(req.body.replyTo, 254).toLowerCase();
+      if (!EMAIL_PATTERN.test(candidate) || /[\r\n]/.test(String(req.body.replyTo))) return res.status(400).json({ok: false, error: "invalid_reply_to"});
+      overrideReplyTo = candidate;
+    }
     let attachments;
     if (req.body?.attachments !== undefined) {
       attachments = rawHtml === undefined ? null : parseAttachments(req.body.attachments);
@@ -130,6 +165,8 @@ function createApp({env = process.env, mailer} = {}) {
     try {
       const messageId = await (mailer || createMailer(env)).send({
         to, subject, text, senderName,
+        ...(overrideFrom ? {overrideFrom} : {}),
+        ...(overrideReplyTo ? {overrideReplyTo} : {}),
         ...(rawHtml !== undefined ? {html: rawHtml} : {}),
         ...(attachments ? {attachments} : {}),
       });
@@ -152,4 +189,4 @@ if (require.main === module) {
   createApp().listen(port, () => console.log(`mail-api listening on ${port}`));
 }
 
-module.exports = {createApp, createMailer, parseAttachments, LIMITS, FEATURES};
+module.exports = {createApp, createMailer, parseAttachments, allowedFromList, LIMITS, FEATURES};

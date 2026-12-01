@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'broadcast_mock_extras.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jm_quick/confirmed/test_mail_page.dart';
@@ -29,55 +31,57 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final calls = <String>[];
-      final client = MockClient((request) async {
-        calls.add(request.url.path);
-        final data = (jsonDecode(request.body) as Map)['data'] as Map;
-        final result = switch (request.url.path) {
-          '/getConfirmedTestMailSettings' => {
-            'addresses': ['internal@example.invalid'],
-            'participants': [
-              {'participantId': 'p1', 'name': '架空参加者'},
-            ],
-            'programs': [
-              {'programId': 'dog', 'name': '犬'},
-            ],
-            'batches': [],
-            'history': [],
-            'canManagePolicy': false,
-          },
-          '/previewConfirmedTestMail' => {
-            'subject': '長いテストメール',
-            'text': '末尾確認',
-            'html':
-                '<html><head></head><body style="margin:0">'
-                '${List.filled(100, '<p>長いメール本文</p>').join()}'
-                '<p>末尾確認</p><img src="cid:jm-quick-reception-qr"></body></html>',
-            'qrPngBase64':
-                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH2kAAAAASUVORK5CYII=',
-            'to': 'internal@example.invalid',
-            'fingerprint': 'fixed',
-          },
-          '/sendConfirmedTestMail' => {'status': 'sent'},
-          _ => throw StateError('Unexpected request: ${request.url.path}'),
-        };
-        if (request.url.path == '/previewConfirmedTestMail' ||
-            request.url.path == '/sendConfirmedTestMail') {
-          expect(data['kind'], kind);
-        }
-        if (request.url.path == '/sendConfirmedTestMail') {
-          expect(data['to'], 'internal@example.invalid');
-          expect(data['fingerprint'], 'fixed');
-          if (kind == 'broadcast') {
-            expect(data['participantId'], 'p1');
-            expect(data['draft']['body'], '本文');
+      final client = MockClient(
+        withBroadcastExtras((request) async {
+          calls.add(request.url.path);
+          final data = (jsonDecode(request.body) as Map)['data'] as Map;
+          final result = switch (request.url.path) {
+            '/getConfirmedTestMailSettings' => {
+              'addresses': ['internal@example.invalid'],
+              'participants': [
+                {'participantId': 'p1', 'name': '架空参加者'},
+              ],
+              'programs': [
+                {'programId': 'dog', 'name': '犬'},
+              ],
+              'batches': [],
+              'history': [],
+              'canManagePolicy': false,
+            },
+            '/previewConfirmedTestMail' => {
+              'subject': '長いテストメール',
+              'text': '末尾確認',
+              'html':
+                  '<html><head></head><body style="margin:0">'
+                  '${List.filled(100, '<p>長いメール本文</p>').join()}'
+                  '<p>末尾確認</p><img src="cid:jm-quick-reception-qr"></body></html>',
+              'qrPngBase64':
+                  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH2kAAAAASUVORK5CYII=',
+              'to': 'internal@example.invalid',
+              'fingerprint': 'fixed',
+            },
+            '/sendConfirmedTestMail' => {'status': 'sent'},
+            _ => throw StateError('Unexpected request: ${request.url.path}'),
+          };
+          if (request.url.path == '/previewConfirmedTestMail' ||
+              request.url.path == '/sendConfirmedTestMail') {
+            expect(data['kind'], kind);
           }
-        }
-        return http.Response(
-          jsonEncode({'result': result}),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
-        );
-      });
+          if (request.url.path == '/sendConfirmedTestMail') {
+            expect(data['to'], 'internal@example.invalid');
+            expect(data['fingerprint'], 'fixed');
+            if (kind == 'broadcast') {
+              expect(data['participantId'], 'p1');
+              expect(data['draft']['body'], '本文');
+            }
+          }
+          return http.Response(
+            jsonEncode({'result': result}),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: TestMailPage(
@@ -191,39 +195,41 @@ void main() {
     'preview is read-only; final confirmation required; HTML/text and destination shown',
     (tester) async {
       final calls = <String>[];
-      final client = MockClient((req) async {
-        calls.add(req.url.path);
-        expect(req.headers['X-Firebase-AppCheck'], 'test-app-check-token');
-        final input = (jsonDecode(req.body) as Map)['data'] as Map;
-        expect(input['eventId'], 'test-event');
-        final result = switch (req.url.path) {
-          '/getConfirmedTestMailSettings' => {
-            'addresses': ['internal@example.invalid'],
-            'participants': [],
-            'programs': [
-              {'programId': 'dog', 'name': '犬'},
-            ],
-            'batches': [],
-            'history': [],
-            'canManagePolicy': false,
-          },
-          '/previewConfirmedTestMail' => {
-            'subject': '【テスト送信】当選',
-            'text': 'これはテストメールです。正式な参加案内ではありません。',
-            'html': '<html><body>これはテストメールです。</body></html>',
-            'qrPngBase64': '',
-            'to': 'internal@example.invalid',
-            'fingerprint': 'fixed',
-          },
-          '/sendConfirmedTestMail' => {'status': 'sent'},
-          _ => throw StateError('unexpected call'),
-        };
-        return http.Response(
-          jsonEncode({'result': result}),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
-        );
-      });
+      final client = MockClient(
+        withBroadcastExtras((req) async {
+          calls.add(req.url.path);
+          expect(req.headers['X-Firebase-AppCheck'], 'test-app-check-token');
+          final input = (jsonDecode(req.body) as Map)['data'] as Map;
+          expect(input['eventId'], 'test-event');
+          final result = switch (req.url.path) {
+            '/getConfirmedTestMailSettings' => {
+              'addresses': ['internal@example.invalid'],
+              'participants': [],
+              'programs': [
+                {'programId': 'dog', 'name': '犬'},
+              ],
+              'batches': [],
+              'history': [],
+              'canManagePolicy': false,
+            },
+            '/previewConfirmedTestMail' => {
+              'subject': '【テスト送信】当選',
+              'text': 'これはテストメールです。正式な参加案内ではありません。',
+              'html': '<html><body>これはテストメールです。</body></html>',
+              'qrPngBase64': '',
+              'to': 'internal@example.invalid',
+              'fingerprint': 'fixed',
+            },
+            '/sendConfirmedTestMail' => {'status': 'sent'},
+            _ => throw StateError('unexpected call'),
+          };
+          return http.Response(
+            jsonEncode({'result': result}),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: TestMailPage(

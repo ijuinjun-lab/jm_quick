@@ -60,7 +60,7 @@ async function composeMailWith(render, {db, snapshot, participantId, participant
 
 // mail-api(Cloud Run)へ渡す内容。toは呼び出し側が正本から取得したものを、この関数の引数として渡す(保存しない)。
 function buildMailApiMessage({rendered, to, snapshot, participantId, jobId, type = "winner"}) {
-  return {
+  const message = {
     to,
     senderName: snapshot.event.senderName,
     subject: rendered.subject,
@@ -69,6 +69,8 @@ function buildMailApiMessage({rendered, to, snapshot, participantId, jobId, type
     ...(rendered.attachments?.length ? {attachments: rendered.attachments} : {}),
     metadata: {app: "jm-quick", type, participantId, jobId},
   };
+  // 一斉メールだけ: 送信元(表示名・Fromアドレス・返信先)・テキストだけの形式を反映する(当選・繰り上げ・リマインドは従来のまま)
+  return type === "broadcast" ? require("./broadcast_message").applyBroadcastDelivery(message, snapshot) : message;
 }
 
 module.exports = {loadAttendances, composeWinnerMailFor, composeReminderMailFor, buildMailApiMessage};

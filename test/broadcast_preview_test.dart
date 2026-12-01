@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'broadcast_mock_extras.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jm_quick/confirmed/broadcast_page.dart';
@@ -36,63 +38,65 @@ void main() {
       final service = TestMailService(
         auth: FakeAuthClient(signedIn: true),
         appCheck: FakeAppCheck(),
-        client: MockClient((req) async {
-          final data = jsonDecode(req.body)['data'] as Map;
-          calls.add(req.url.path);
-          expect(req.headers['X-Firebase-AppCheck'], 'test-app-check-token');
-          Map<String, dynamic> result;
-          if (req.url.path == '/getConfirmedBroadcastSettings') {
-            result = {
-              'recipients': people,
-              'batchCounts': [
-                {'sequence': 1, 'count': 4},
-              ],
-              'history': [],
-            };
-          } else if (req.url.path == '/previewConfirmedBroadcastMail') {
-            final id = data['participantId'] as String;
-            selected.add(id);
-            expect(data['draft']['subject'], '案内');
-            expect(data['draft']['body'], '本文');
-            // Latest response differs from the initial list, including a cancelled cat program.
-            final programs = [
-              for (final name in (id == 'mixed' ? ['犬', 'トーク'] : [id]))
-                {
-                  'name': name,
-                  'timeText': '14:00',
-                  'plannedCount': latestCount,
-                },
-            ];
-            result = {
-              'subject': '案内',
-              'html':
-                  '<html><head></head><body style="margin:0">$id 最新 $latestCount名</body></html>',
-              'text': '最新',
-              'qrPngBase64': '',
-              'targetCount': 4,
-              'confirmation': 'fresh',
-              'recipients': [
-                for (final p in people)
+        client: MockClient(
+          withBroadcastExtras((req) async {
+            final data = jsonDecode(req.body)['data'] as Map;
+            calls.add(req.url.path);
+            expect(req.headers['X-Firebase-AppCheck'], 'test-app-check-token');
+            Map<String, dynamic> result;
+            if (req.url.path == '/getConfirmedBroadcastSettings') {
+              result = {
+                'recipients': people,
+                'batchCounts': [
+                  {'sequence': 1, 'count': 4},
+                ],
+                'history': [],
+              };
+            } else if (req.url.path == '/previewConfirmedBroadcastMail') {
+              final id = data['participantId'] as String;
+              selected.add(id);
+              expect(data['draft']['subject'], '案内');
+              expect(data['draft']['body'], '本文');
+              // Latest response differs from the initial list, including a cancelled cat program.
+              final programs = [
+                for (final name in (id == 'mixed' ? ['犬', 'トーク'] : [id]))
                   {
-                    ...p,
-                    if (p['participantId'] == id) ...{
-                      'programs': programs,
-                      'email': 'latest-$id@example.invalid',
-                    },
+                    'name': name,
+                    'timeText': '14:00',
+                    'plannedCount': latestCount,
                   },
-              ],
-            };
-          } else {
-            throw StateError(
-              'Write/send API forbidden in preview: ${req.url.path}',
+              ];
+              result = {
+                'subject': '案内',
+                'html':
+                    '<html><head></head><body style="margin:0">$id 最新 $latestCount名</body></html>',
+                'text': '最新',
+                'qrPngBase64': '',
+                'targetCount': 4,
+                'confirmation': 'fresh',
+                'recipients': [
+                  for (final p in people)
+                    {
+                      ...p,
+                      if (p['participantId'] == id) ...{
+                        'programs': programs,
+                        'email': 'latest-$id@example.invalid',
+                      },
+                    },
+                ],
+              };
+            } else {
+              throw StateError(
+                'Write/send API forbidden in preview: ${req.url.path}',
+              );
+            }
+            return http.Response(
+              jsonEncode({'result': result}),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
             );
-          }
-          return http.Response(
-            jsonEncode({'result': result}),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }),
+          }),
+        ),
       );
       await tester.pumpWidget(
         MaterialApp(

@@ -982,11 +982,23 @@ exports.startConfirmedWinnerMailDelivery = confirmedEventCallable("eventManager"
 // 前日リマインド(Phase 9B)。イベント全体の全active participantが対象(取込回は問わない)。当選メールとは別のtype・別のjob・別の配送記録・別のテンプレート。
 // 配送エンジンとサーバー側の継続処理(下のsweep)は当選メールと共通。設定・プレビュー・手動開始・状態・失敗分の再送はすべて対象イベントのevent_manager以上(Phase 1B)。
 const {createBroadcastApi} = require("./confirmed/broadcast_api");
-const broadcastApi = createBroadcastApi({getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(), winnerSendApi});
-exports.getConfirmedBroadcastSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.settings, {enforceAppCheck: true, timeoutSeconds: 300});
+// 改修G: 送信元(認証済みFromの一覧・指定の検証)のため、設定・プレビュー・開始・対象者確認はmail-apiへ問い合わせる(secretsが必要)。
+const broadcastApi = createBroadcastApi({getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(), winnerSendApi,
+  getTransport: () => createMailApiTransport({endpoint: mailApiUrl.value(), apiKey: mailApiKey.value()})});
+exports.getConfirmedBroadcastSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.settings, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
 exports.saveConfirmedBroadcastDraft = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.saveDraft, {enforceAppCheck: true, timeoutSeconds: 60});
-exports.previewConfirmedBroadcastMail =confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.preview, {enforceAppCheck: true, timeoutSeconds: 300});
-exports.startConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.start, {enforceAppCheck: true, timeoutSeconds: 300});
+exports.previewConfirmedBroadcastMail =confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.preview, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
+exports.startConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.start, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
+// 改修G: 正式送信前の対象者確認(絞り込み・除外を反映した一覧と件数。送信・書込みなし)
+exports.listConfirmedBroadcastTargets = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.targets, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
+// 改修H: 予約送信。期限の来た予約は、下の毎分の送信処理(sweepConfirmedMailDelivery)が開始する(新しいインフラは使わない)。
+const {createBroadcastScheduleApi} = require("./confirmed/broadcast_schedule_api");
+const broadcastScheduleApi = createBroadcastScheduleApi({getDb: getFirestore, serverTimestamp, broadcastApi});
+exports.listConfirmedBroadcastSchedules = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.list, {enforceAppCheck: true, timeoutSeconds: 60});
+exports.createConfirmedBroadcastSchedule = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.create, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
+exports.updateConfirmedBroadcastSchedule = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.update, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
+exports.cancelConfirmedBroadcastSchedule = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.cancel, {enforceAppCheck: true, timeoutSeconds: 60});
+exports.sendConfirmedBroadcastScheduleNow = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.sendNow, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
 exports.getConfirmedBroadcastJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.getJob, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.resumeConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.resume, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.retryFailedConfirmedBroadcastMails = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.retry, {enforceAppCheck: true, timeoutSeconds: 300});
@@ -1017,8 +1029,15 @@ exports.sweepConfirmedMailDelivery = onSchedule(
     } catch (error) {
       console.error("reminder reconcile failed", {code: (error && error.code) || "error"}); // 配送のsweepは止めない
     }
+    let schedules = [];
+    try {
+      schedules = await broadcastScheduleApi.runDue(); // 改修H: 期限の来た予約送信を開始する(二重開始はtransactionで防ぐ)
+    } catch (error) {
+      console.error("broadcast schedule run failed", {code: (error && error.code) || "error"}); // 配送のsweepは止めない
+    }
     const results = await winnerSendApi.runSweep();
-    console.log("confirmed mail delivery sweep", {jobs: results.length, remindersCreated: reminders, processed: results.reduce((n, r) => n + (r.processed || 0), 0)});
+    console.log("confirmed mail delivery sweep", {jobs: results.length, remindersCreated: reminders, schedulesStarted: schedules.filter((x) => x.status === "started").length,
+      schedulesMissed: schedules.filter((x) => x.status === "missed").length, processed: results.reduce((n, r) => n + (r.processed || 0), 0)});
   },
 );
 // 送信管理画面用の読み取り専用API(Phase 1B: 対象イベントのevent_manager以上。getConfirmedWinnerMailJobはsendJobsのeventIdで認可)。Flutterはsendjobs/items/mailDeliveriesをFirestoreから直接読まず、必ずこれ経由で状態を取得する。

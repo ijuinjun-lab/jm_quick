@@ -22,6 +22,28 @@ function paragraphsHtml(text, style) {
     .map((paragraph) => `<p style="${style}">${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`).join("\n");
 }
 const linesHtml = (text) => escapeHtml(text).replace(/\r\n?|\n/g, "<br>");
+
+// ---- 文字列へのリンク(改修G。新しい一斉メールの原稿だけ。broadcastOptions.links=true のときに使う) ---------------------
+// 書き方: [表示する文字](https://example.com/…)。http/httpsのURLだけをリンクにする(javascript: 等は文字のまま)。
+// 文字だけのURL(https://…)も、そのままリンクにする。テキスト版は「表示する文字（URL）」にする。
+const LINK_PATTERN = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s()<>"]{1,2000})\)|(https?:\/\/[^\s()<>"]{1,2000})/g;
+function linkedHtml(text) {
+  let out = "";
+  let last = 0;
+  for (const m of String(text).matchAll(LINK_PATTERN)) {
+    out += escapeHtml(text.slice(last, m.index));
+    const url = m[2] || m[3];
+    const label = m[1] || m[3];
+    out += `<a href="${escapeHtml(url)}" style="color:#1d5fa8;">${escapeHtml(label)}</a>`;
+    last = m.index + m[0].length;
+  }
+  return out + escapeHtml(text.slice(last));
+}
+function linkedParagraphsHtml(text, style) {
+  return String(text).replace(/\r\n?/g, "\n").split(/\n{2,}/)
+    .map((paragraph) => `<p style="${style}">${linkedHtml(paragraph).replace(/\n/g, "<br>")}</p>`).join("\n");
+}
+const linkedText = (text) => String(text).replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s()<>"]{1,2000})\)/g, "$1（$2）");
 const singleLine = (text) => String(text).replace(/[\r\n]+/g, " ").trim();
 
 const RULE = "────────────────────";
@@ -106,7 +128,8 @@ function qrHtmlParts(vm) {
     `<p style="${P}font-size:12px;word-break:break-all;">${escapeHtml(vm.webPassUrl)}</p>`];
 }
 function applicationBlockHtml(vm, template, broadcastOptions) {
-  const parts = [`<p style="${P}font-size:16px;font-weight:bold;">${escapeHtml(vm.recipientName)} 様</p>`, paragraphsHtml(template.introBody, P)];
+  const para = broadcastOptions.links ? linkedParagraphsHtml : paragraphsHtml;
+  const parts = [`<p style="${P}font-size:16px;font-weight:bold;">${escapeHtml(vm.recipientName)} 様</p>`, para(template.introBody, P)];
   parts.push(`<p style="margin:20px 0 4px 0;">${APPLICATION_RULE}</p>`, `<p style="margin:0 0 8px 0;font-weight:bold;">＜お申込内容＞</p>`);
   for (const program of vm.programs) {
     const rows = [`■${escapeHtml(program.name)}`];
@@ -115,18 +138,19 @@ function applicationBlockHtml(vm, template, broadcastOptions) {
     parts.push(`<p style="${P}">${rows.join("<br>")}</p>`);
   }
   if (vm.sourceRegisteredAtText) parts.push(`<p style="${P}">お申込み日時（${escapeHtml(vm.sourceRegisteredAtText)}）</p>`);
-  parts.push(`<p style="margin:0 0 20px 0;">${APPLICATION_RULE}</p>`, paragraphsHtml(template.closingBody, P));
+  parts.push(`<p style="margin:0 0 20px 0;">${APPLICATION_RULE}</p>`, para(template.closingBody, P));
   if (broadcastOptions.includeQr) parts.push(...qrHtmlParts(vm));
   return parts;
 }
 
 function buildHtml(vm, template, subject, {showEventName = false, broadcastOptions = null} = {}) {
   const parts = [];
+  const para = broadcastOptions && broadcastOptions.links ? linkedParagraphsHtml : paragraphsHtml;
   if (broadcastOptions && broadcastOptions.applicationBlock) parts.push(...applicationBlockHtml(vm, template, broadcastOptions));
   else {
   if (showEventName) parts.push(`<p style="${P}font-size:18px;font-weight:bold;color:#17324d;">${escapeHtml(vm.eventName)}</p>`);
   parts.push(`<p style="${P}font-size:16px;font-weight:bold;">${escapeHtml(vm.recipientName)} 様</p>`);
-  parts.push(showEventName ? paragraphsHtml(template.introBody, P) : winnerIntroHtml(template.introBody));
+  parts.push(showEventName ? para(template.introBody, P) : winnerIntroHtml(template.introBody));
   if (!broadcastOptions || broadcastOptions.includeQr) {
   parts.push(`<h2 style="${H2}">受付用QRコード</h2>`);
   parts.push(`<p style="${P}">当日は、下記のQRコードを受付でご提示ください。</p>`);
@@ -152,11 +176,11 @@ function buildHtml(vm, template, subject, {showEventName = false, broadcastOptio
   }
   if (!showEventName && vm.sourceRegisteredAtText) parts.push(`<p style="margin:24px 0 14px 0;">お申し込み日時：${escapeHtml(vm.sourceRegisteredAtText)}</p>`);
   if (!vm.participationLayout) parts.push(eventHtml);
-  if (!vm.participationLayout) parts.push(`<div style="margin-top:20px;">${paragraphsHtml(template.closingBody, P)}</div>`);
+  if (!vm.participationLayout) parts.push(`<div style="margin-top:20px;">${para(template.closingBody, P)}</div>`);
   if (vm.notes) {
     parts.push(`<h2 style="${H2}">注意事項</h2>`, paragraphsHtml(vm.notes, P));
   }
-  if (vm.participationLayout) parts.push(`<div style="margin-top:20px;">${paragraphsHtml(template.closingBody, P)}</div>`);
+  if (vm.participationLayout) parts.push(`<div style="margin-top:20px;">${para(template.closingBody, P)}</div>`);
   if (vm.contact) {
     parts.push(`<h2 style="${H2}">お問い合わせ先</h2>`, paragraphsHtml(vm.contact, P));
   }
@@ -186,7 +210,9 @@ async function renderMail({snapshot, participant, attendances, appBaseUrl, gener
   return {
     ok: true,
     subject,
-    text: buildText(vm, template, {showEventName, broadcastOptions}),
+    // リンク記法はテキスト版では「表示する文字（URL）」にする(新しい一斉メールの原稿だけ)
+    text: buildText(vm, broadcastOptions && broadcastOptions.links ?
+      {...template, introBody: linkedText(template.introBody), closingBody: linkedText(template.closingBody)} : template, {showEventName, broadcastOptions}),
     html: buildHtml(vm, template, subject, {showEventName, broadcastOptions}),
     qrPayload: vm.qrPayload,
     webPassUrl: vm.webPassUrl,
@@ -206,4 +232,4 @@ const renderWinnerMail = (args) => renderMail(args);
 const renderReminderMail = (args) => renderMail({...args, showEventName: true});
 const renderBroadcastMail = (args) => renderMail({...args, showEventName: true, broadcastOptions: args.snapshot.broadcastOptions});
 
-module.exports = {QR_CONTENT_ID, QR_FILENAME, DOTTED_RULE, escapeHtml, renderWinnerMail, renderReminderMail, renderBroadcastMail};
+module.exports = {QR_CONTENT_ID, QR_FILENAME, DOTTED_RULE, escapeHtml, renderWinnerMail, renderReminderMail, renderBroadcastMail, linkedHtml, linkedText};

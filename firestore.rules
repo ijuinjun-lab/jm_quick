@@ -114,6 +114,11 @@ service cloud.firestore {
 
     // 改修E・F: 主催者モニターの閲覧URL(token)と、社内テスト参加者の指定。Admin SDK(Functions)だけが読み書きする。
     match /monitorLinks/{linkId} { allow read, write: if false; }
+    // 改修H: 一斉メールの予約(固定した原稿・送信日時・状態)。Admin SDK(Functions)だけが読み書きする。
+    match /broadcastSchedules/{scheduleId} {
+      allow read, write: if false;
+      match /history/{historyId} { allow read, write: if false; }
+    }
     match /eventTestParticipants/{eventId} {
       allow read, write: if false;
       match /history/{historyId} { allow read, write: if false; }

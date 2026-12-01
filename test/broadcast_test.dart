@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'broadcast_mock_extras.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jm_quick/confirmed/broadcast_page.dart';
@@ -23,54 +25,56 @@ void main() {
       final service = TestMailService(
         auth: FakeAuthClient(signedIn: true),
         appCheck: FakeAppCheck(),
-        client: MockClient((req) async {
-          calls.add(req.url.path);
-          final data = jsonDecode(req.body)['data'] as Map;
-          Map<String, dynamic> result;
-          if (req.url.path == '/getConfirmedBroadcastSettings') {
-            result = {
-              'recipients': [
-                {
-                  'participantId': 'person',
-                  'name': '架空参加者',
-                  'email': 'internal@example.invalid',
-                },
-              ],
-              'history': [],
-            };
-          } else if (req.url.path == '/getConfirmedTestMailSettings') {
-            result = {
-              'addresses': ['internal@example.invalid'],
-              'participants': [
-                {'participantId': 'person', 'name': '架空参加者'},
-              ],
-              'programs': [],
-              'batches': [],
-              'history': [],
-              'canManagePolicy': false,
-            };
-          } else {
-            expect(req.url.path, '/previewConfirmedTestMail');
-            expect(data['kind'], 'broadcast');
-            expect(data['draft'], draft);
-            expect(data['participantId'], 'person');
-            expect(data.containsKey('batchId'), false);
-            result = {
-              'subject': '【テスト送信】案内',
-              'text': '本文',
-              'html':
-                  '<html><head></head><body style="margin:0">本文</body></html>',
-              'qrPngBase64': '',
-              'to': 'internal@example.invalid',
-              'fingerprint': 'preview',
-            };
-          }
-          return http.Response(
-            jsonEncode({'result': result}),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }),
+        client: MockClient(
+          withBroadcastExtras((req) async {
+            calls.add(req.url.path);
+            final data = jsonDecode(req.body)['data'] as Map;
+            Map<String, dynamic> result;
+            if (req.url.path == '/getConfirmedBroadcastSettings') {
+              result = {
+                'recipients': [
+                  {
+                    'participantId': 'person',
+                    'name': '架空参加者',
+                    'email': 'internal@example.invalid',
+                  },
+                ],
+                'history': [],
+              };
+            } else if (req.url.path == '/getConfirmedTestMailSettings') {
+              result = {
+                'addresses': ['internal@example.invalid'],
+                'participants': [
+                  {'participantId': 'person', 'name': '架空参加者'},
+                ],
+                'programs': [],
+                'batches': [],
+                'history': [],
+                'canManagePolicy': false,
+              };
+            } else {
+              expect(req.url.path, '/previewConfirmedTestMail');
+              expect(data['kind'], 'broadcast');
+              expect(data['draft'], draft);
+              expect(data['participantId'], 'person');
+              expect(data.containsKey('batchId'), false);
+              result = {
+                'subject': '【テスト送信】案内',
+                'text': '本文',
+                'html':
+                    '<html><head></head><body style="margin:0">本文</body></html>',
+                'qrPngBase64': '',
+                'to': 'internal@example.invalid',
+                'fingerprint': 'preview',
+              };
+            }
+            return http.Response(
+              jsonEncode({'result': result}),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        ),
       );
       await tester.pumpWidget(
         MaterialApp(
@@ -136,39 +140,41 @@ void main() {
         final service = TestMailService(
           auth: FakeAuthClient(signedIn: true),
           appCheck: FakeAppCheck(),
-          client: MockClient((req) async {
-            expect(req.url.path, '/getConfirmedBroadcastSettings');
-            reads++;
-            final recipients = List.generate(
-              reads == 1 ? 8 : 7,
-              (i) => {
-                'participantId': 'p$i',
-                'name': '架空$i',
-                'email': 'p$i@example.invalid',
-                'programs': [
-                  {
-                    'name': reads == 1 ? '犬' : '猫',
-                    'timeText': '10:00–11:00',
-                    'plannedCount': reads == 1 ? 2 : 3,
-                  },
-                ],
-              },
-            );
-            return http.Response(
-              jsonEncode({
-                'result': {
-                  'recipients': recipients,
-                  'batchCounts': [
-                    {'sequence': 1, 'count': 3},
-                    {'sequence': 3, 'count': recipients.length - 3},
+          client: MockClient(
+            withBroadcastExtras((req) async {
+              expect(req.url.path, '/getConfirmedBroadcastSettings');
+              reads++;
+              final recipients = List.generate(
+                reads == 1 ? 8 : 7,
+                (i) => {
+                  'participantId': 'p$i',
+                  'name': '架空$i',
+                  'email': 'p$i@example.invalid',
+                  'programs': [
+                    {
+                      'name': reads == 1 ? '犬' : '猫',
+                      'timeText': '10:00–11:00',
+                      'plannedCount': reads == 1 ? 2 : 3,
+                    },
                   ],
-                  'history': [],
                 },
-              }),
-              200,
-              headers: {'content-type': 'application/json; charset=utf-8'},
-            );
-          }),
+              );
+              return http.Response(
+                jsonEncode({
+                  'result': {
+                    'recipients': recipients,
+                    'batchCounts': [
+                      {'sequence': 1, 'count': 3},
+                      {'sequence': 3, 'count': recipients.length - 3},
+                    ],
+                    'history': [],
+                  },
+                }),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              );
+            }),
+          ),
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -254,49 +260,56 @@ void main() {
         final service = TestMailService(
           auth: FakeAuthClient(signedIn: true),
           appCheck: FakeAppCheck(),
-          client: MockClient((req) async {
-            calls.add(req.url.path);
-            expect(req.headers['X-Firebase-AppCheck'], 'test-app-check-token');
-            final data = jsonDecode(req.body)['data'] as Map;
-            if (req.url.path == '/startConfirmedBroadcastDelivery') {
-              expect(data['recipientsConfirmed'], true);
-              expect(data['confirmation'], 'reviewed');
-              ids.add(data['operationId'] as String);
-            }
-            final result = switch (req.url.path) {
-              '/getConfirmedBroadcastSettings' => {
-                'recipients': [
-                  recipient,
-                  {...recipient, 'participantId': 'removed'},
-                ],
-                'history': [],
-              },
-              '/previewConfirmedBroadcastMail' => {
-                'recipients': [recipient],
-                'targetCount': 1,
-                'confirmation': 'reviewed',
-                'html':
-                    '<html><head></head><body style="margin:0">案内</body></html>',
-                'text': '案内',
-                'qrPngBase64': '',
-              },
-              '/startConfirmedBroadcastDelivery' => {'jobId': 'broadcast-test'},
-              '/getConfirmedBroadcastJob' => {
-                'job': {
-                  'subject': '案内',
-                  'counts': {'sent': 0},
+          client: MockClient(
+            withBroadcastExtras((req) async {
+              calls.add(req.url.path);
+              expect(
+                req.headers['X-Firebase-AppCheck'],
+                'test-app-check-token',
+              );
+              final data = jsonDecode(req.body)['data'] as Map;
+              if (req.url.path == '/startConfirmedBroadcastDelivery') {
+                expect(data['recipientsConfirmed'], true);
+                expect(data['confirmation'], 'reviewed');
+                ids.add(data['operationId'] as String);
+              }
+              final result = switch (req.url.path) {
+                '/getConfirmedBroadcastSettings' => {
+                  'recipients': [
+                    recipient,
+                    {...recipient, 'participantId': 'removed'},
+                  ],
+                  'history': [],
                 },
-                'items': [],
-                'nextAfter': null,
-              },
-              _ => throw StateError('unexpected API'),
-            };
-            return http.Response(
-              jsonEncode({'result': result}),
-              200,
-              headers: {'content-type': 'application/json; charset=utf-8'},
-            );
-          }),
+                '/previewConfirmedBroadcastMail' => {
+                  'recipients': [recipient],
+                  'targetCount': 1,
+                  'confirmation': 'reviewed',
+                  'html':
+                      '<html><head></head><body style="margin:0">案内</body></html>',
+                  'text': '案内',
+                  'qrPngBase64': '',
+                },
+                '/startConfirmedBroadcastDelivery' => {
+                  'jobId': 'broadcast-test',
+                },
+                '/getConfirmedBroadcastJob' => {
+                  'job': {
+                    'subject': '案内',
+                    'counts': {'sent': 0},
+                  },
+                  'items': [],
+                  'nextAfter': null,
+                },
+                _ => throw StateError('unexpected API'),
+              };
+              return http.Response(
+                jsonEncode({'result': result}),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              );
+            }),
+          ),
         );
         await tester.pumpWidget(
           MaterialApp(

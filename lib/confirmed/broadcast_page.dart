@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'broadcast_options.dart';
 import 'manual_delivery_confirmation.dart';
 import 'package:flutter/material.dart';
 import 'mail_html_preview.dart';
@@ -17,7 +18,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
   static const deliveryLabels = {
     'pending': '未送信',
     'sending': '送信中',
-    'sent': '送信済み',
+    'sent': '送信受付済み（配信サービスが受け付けました。相手への到着とは別です）',
     'failed': '送信失敗',
     'unknown': '結果不明（自動再送しません）',
   };
@@ -45,6 +46,15 @@ class _BroadcastPageState extends State<BroadcastPage> {
       attempted = false,
       confirming = false;
   String operationId = _newId();
+  // 改修G: 送信対象の条件・形式・送信元。改修H: 予約
+  final options = BroadcastOptions();
+  Map<String, dynamic>? audienceTargets; // 条件・除外を反映した、サーバーが確定した宛先一覧
+  List schedules = const [];
+  Map<String, dynamic>? editing; // 変更中の予約 {scheduleId, revision}
+  DateTime? scheduleDate;
+  TimeOfDay? scheduleTime;
+  String targetMode = 'fixed';
+  String scheduleOperationId = _newId();
   static String _newId() => List.generate(
     32,
     (_) => Random.secure().nextInt(16).toRadixString(16),
@@ -53,15 +63,18 @@ class _BroadcastPageState extends State<BroadcastPage> {
     'subject': subject.text,
     'body': body.text,
     'includeDetails': applicationLayout || details,
-    'includeQr': qr,
+    'includeQr': options.format == 'text' ? false : qr,
     if (applicationLayout) 'closingBody': closing.text,
     if (excluded.isNotEmpty)
       'excludedParticipantIds': excluded.toList()..sort(),
+    ...options.draftFields,
   };
   List get allRecipients => settings?['recipients'] as List? ?? [];
-  List get sendRecipients => allRecipients
-      .where((r) => !excluded.contains(r['participantId']))
-      .toList();
+  List get sendRecipients =>
+      audienceTargets?['recipients'] as List? ??
+      allRecipients
+          .where((r) => !excluded.contains(r['participantId']))
+          .toList();
   Map<String, List> get candidateReasons => {
     for (final c in settings?['testCandidates'] as List? ?? [])
       c['participantId'] as String: c['reasons'] as List,
@@ -87,6 +100,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
     closing.dispose();
     recipientsScroll.dispose();
     recipientsHorizontalScroll.dispose();
+    options.dispose();
     super.dispose();
   }
 
@@ -106,7 +120,9 @@ class _BroadcastPageState extends State<BroadcastPage> {
 
   Future<void> load() async {
     final value = await call('getConfirmedBroadcastSettings');
+    final booked = await call('listConfirmedBroadcastSchedules');
     if (!mounted) return;
+    schedules = booked['schedules'] as List? ?? const [];
     setState(() {
       final firstLoad = settings == null;
       settings = value;
@@ -124,6 +140,29 @@ class _BroadcastPageState extends State<BroadcastPage> {
         person = ids.isEmpty ? null : ids.first as String;
       }
     });
+    await refreshTargets();
+  }
+
+  /// 条件・除外を反映した宛先一覧をサーバーで確定する(送信・書込みはしない)。
+  Future<void> refreshTargets() async {
+    // 件名・本文が空のうちは、原稿の検証を通すための仮の文面で数える(数えるだけ。保存も送信もしない)
+    final probe = {
+      ...draft,
+      if (subject.text.trim().isEmpty) 'subject': '対象者の確認',
+      if (body.text.trim().isEmpty) 'body': '対象者の確認',
+    };
+    if (applicationLayout && closing.text.trim().isEmpty) {
+      probe['closingBody'] = '対象者の確認';
+    }
+    final value = await call('listConfirmedBroadcastTargets', {'draft': probe});
+    if (!mounted) return;
+    setState(() {
+      audienceTargets = value;
+      final ids = sendRecipients.map((r) => r['participantId']).toList();
+      if (!ids.contains(person)) {
+        person = ids.isEmpty ? null : ids.first as String;
+      }
+    });
   }
 
   void applyDraft(Map saved) {
@@ -136,6 +175,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
     excluded
       ..clear()
       ..addAll((saved['excludedParticipantIds'] as List? ?? []).cast<String>());
+    options.apply(saved);
   }
 
   Future<void> saveDraft() async {
@@ -156,11 +196,8 @@ class _BroadcastPageState extends State<BroadcastPage> {
     } else {
       excluded.remove(id);
     }
-    final ids = sendRecipients.map((r) => r['participantId']).toList();
-    if (!ids.contains(person)) {
-      person = ids.isEmpty ? null : ids.first as String;
-    }
     changed();
+    run(refreshTargets);
   }
 
   void changed() => setState(() {
@@ -464,6 +501,270 @@ class _BroadcastPageState extends State<BroadcastPage> {
     }
   }
 
+  DateTime? get scheduledAt => scheduleDate == null || scheduleTime == null
+      ? null
+      : fromJst(scheduleDate!, scheduleTime!);
+
+  Widget scheduleSection() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(
+        editing == null ? '日時を指定して予約' : '予約を変更',
+        style: Theme.of(context).textTheme.titleLarge,
+      ),
+      const Text('予約した時刻に、サーバーが自動で送信します(このPCやブラウザを閉じていても送られます)。日時は日本時間です。'),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('broadcastScheduleDate'),
+            icon: const Icon(Icons.calendar_month),
+            label: Text(
+              scheduleDate == null
+                  ? '日付を選ぶ'
+                  : '${scheduleDate!.year}/${scheduleDate!.month}/${scheduleDate!.day}',
+            ),
+            onPressed: busy || attempted
+                ? null
+                : () async {
+                    final jstNow = DateTime.now().toUtc().add(
+                      const Duration(hours: 9),
+                    );
+                    final d = await showDatePicker(
+                      context: context,
+                      initialDate: scheduleDate ?? jstNow,
+                      firstDate: DateTime(
+                        jstNow.year,
+                        jstNow.month,
+                        jstNow.day,
+                      ),
+                      lastDate: jstNow.add(const Duration(days: 365)),
+                    );
+                    if (d != null) setState(() => scheduleDate = d);
+                  },
+          ),
+          OutlinedButton.icon(
+            key: const Key('broadcastScheduleTime'),
+            icon: const Icon(Icons.schedule),
+            label: Text(
+              scheduleTime == null ? '時刻を選ぶ' : scheduleTime!.format(context),
+            ),
+            onPressed: busy || attempted
+                ? null
+                : () async {
+                    final t = await showTimePicker(
+                      context: context,
+                      initialTime:
+                          scheduleTime ?? const TimeOfDay(hour: 9, minute: 0),
+                    );
+                    if (t != null) setState(() => scheduleTime = t);
+                  },
+          ),
+          if (scheduledAt != null)
+            Text(
+              '送信予定：${jstLabel(scheduledAt!)}（日本時間）',
+              key: const Key('broadcastScheduleLabel'),
+            ),
+        ],
+      ),
+      RadioGroup<String>(
+        groupValue: targetMode,
+        onChanged: (v) => setState(() => targetMode = v ?? 'fixed'),
+        child: const Column(
+          children: [
+            RadioListTile<String>(
+              value: 'fixed',
+              title: Text('対象者を今の内容で固定する'),
+              subtitle: Text('お礼メールなど。送信時に対象者が変わっていたら、送らずにお知らせします。'),
+            ),
+            RadioListTile<String>(
+              value: 'atSend',
+              title: Text('送信時点の参加資格・条件で対象者を決める'),
+              subtitle: Text('リマインドなど。キャンセル・追加当選を送信時に反映します。'),
+            ),
+          ],
+        ),
+      ),
+      FilledButton(
+        key: const Key('broadcastScheduleSubmit'),
+        onPressed: busy || !reviewed || attempted || scheduledAt == null
+            ? null
+            : submitSchedule,
+        child: Text(editing == null ? 'この内容で予約する' : '予約をこの内容に変更する'),
+      ),
+    ],
+  );
+
+  Future<void> submitSchedule() async {
+    final at = scheduledAt!;
+    if (!await confirm(
+      editing == null ? '予約送信' : '予約の変更',
+      '${jstLabel(at)}（日本時間）に、${preview!['targetCount']}申込（予約時点）へ「${subject.text}」を送信する予約を${editing == null ? '確定' : '変更'}します。',
+    )) {
+      return;
+    }
+    await run(() async {
+      final common = {
+        'draft': draft,
+        'sendAt': at.toIso8601String(),
+        'targetMode': targetMode,
+        'confirmation': preview!['confirmation'],
+        'recipientsConfirmed': true,
+      };
+      if (editing == null) {
+        await call('createConfirmedBroadcastSchedule', {
+          ...common,
+          'operationId': scheduleOperationId,
+        });
+      } else {
+        await call('updateConfirmedBroadcastSchedule', {
+          ...common,
+          'scheduleId': editing!['scheduleId'],
+          'expectedRevision': editing!['revision'],
+        });
+      }
+      scheduleOperationId = _newId();
+      editing = null;
+      changed();
+      await load();
+    });
+  }
+
+  Widget scheduleList() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text('予約一覧', style: Theme.of(context).textTheme.titleLarge),
+      if (schedules.isEmpty) const Text('予約はありません。'),
+      for (final sc in schedules)
+        Card(
+          key: Key('schedule-${sc['scheduleId']}'),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${jstLabel(DateTime.parse(sc['sendAt'] as String))}（日本時間） / ${scheduleStatusLabels[sc['status']] ?? sc['status']}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                Text('件名：${sc['subject']}'),
+                Text(
+                  '${sc['targetMode'] == 'fixed' ? '対象者を予約時に固定' : '送信時点で対象者を決める'} / 予約時の対象 ${sc['targetCountAtApproval']}申込 / 第${sc['revision']}版',
+                ),
+                if (sc['failureCode'] != null)
+                  Text(
+                    scheduleFailureLabels[sc['failureCode']] ??
+                        '${sc['failureCode']}',
+                    style: const TextStyle(color: Color(0xffb42318)),
+                  ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    if ([
+                      'scheduled',
+                      'missed',
+                      'failed',
+                    ].contains(sc['status']))
+                      TextButton(
+                        onPressed: busy || attempted
+                            ? null
+                            : () => setState(() {
+                                applyDraft(sc['draft'] as Map);
+                                editing = {
+                                  'scheduleId': sc['scheduleId'],
+                                  'revision': sc['revision'],
+                                };
+                                targetMode = sc['targetMode'] as String;
+                                final at = DateTime.parse(
+                                  sc['sendAt'] as String,
+                                ).toUtc().add(const Duration(hours: 9));
+                                scheduleDate = DateTime(
+                                  at.year,
+                                  at.month,
+                                  at.day,
+                                );
+                                scheduleTime = TimeOfDay(
+                                  hour: at.hour,
+                                  minute: at.minute,
+                                );
+                                changed();
+                                run(refreshTargets);
+                              }),
+                        child: const Text('内容・日時を変更'),
+                      ),
+                    if ([
+                      'scheduled',
+                      'missed',
+                      'failed',
+                    ].contains(sc['status']))
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                if (await confirm(
+                                  '予約の取消',
+                                  '「${sc['subject']}」の予約を取り消します。送信は行いません。',
+                                )) {
+                                  await run(() async {
+                                    await call(
+                                      'cancelConfirmedBroadcastSchedule',
+                                      {
+                                        'scheduleId': sc['scheduleId'],
+                                        'expectedRevision': sc['revision'],
+                                      },
+                                    );
+                                    await load();
+                                  });
+                                }
+                              },
+                        child: const Text('予約を取り消す'),
+                      ),
+                    if (['scheduled', 'missed'].contains(sc['status']))
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                if (await confirm(
+                                  '今すぐ送信',
+                                  '予約した内容で、今すぐ正式に送信します(予約時に固定した対象者が変わっていれば送りません)。テスト送信ではありません。',
+                                )) {
+                                  await run(() async {
+                                    await call(
+                                      'sendConfirmedBroadcastScheduleNow',
+                                      {
+                                        'scheduleId': sc['scheduleId'],
+                                        'expectedRevision': sc['revision'],
+                                      },
+                                    );
+                                    await load();
+                                  });
+                                }
+                              },
+                        child: const Text('今すぐ送信'),
+                      ),
+                    if (sc['jobId'] != null)
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => run(() => readJob(sc['jobId'] as String)),
+                        child: const Text('送信結果を見る'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      if (editing != null)
+        TextButton(
+          onPressed: busy ? null : () => setState(() => editing = null),
+          child: const Text('予約の変更をやめる'),
+        ),
+    ],
+  );
+
   Future<void> recover() async {
     final result = await call('getConfirmedBroadcastRecovery', {
       'jobId': selectedJob,
@@ -532,7 +833,9 @@ class _BroadcastPageState extends State<BroadcastPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('有効な参加資格を持つ全申込へ1通ずつ送信します。日時の登録は不要です。自動送信はありません。'),
+              const Text(
+                '有効な参加資格を持つ申込へ1通ずつ送信します。条件での絞り込み(実来場者のみ等)と、日時を指定した予約送信ができます。',
+              ),
               if (error != null) SelectableText(error!),
               if (busy) const LinearProgressIndicator(),
               if (preview == null || attempted) ...[
@@ -592,15 +895,35 @@ class _BroadcastPageState extends State<BroadcastPage> {
                           },
                   ),
                 CheckboxListTile(
-                  value: qr,
+                  value: options.format == 'text' ? false : qr,
                   title: const Text('既存QR・Web参加証リンクを表示'),
-                  onChanged: busy || attempted
+                  onChanged: busy || attempted || options.format == 'text'
                       ? null
                       : (v) {
                           qr = v!;
                           changed();
                         },
                 ),
+                const SizedBox(height: 16),
+                BroadcastOptionsPanel(
+                  options: options,
+                  settings: settings,
+                  enabled: !busy && !attempted,
+                  onChanged: () {
+                    if (options.format == 'text') qr = false;
+                    changed();
+                    run(refreshTargets);
+                  },
+                ),
+                if (audienceTargets != null)
+                  Text(
+                    '条件・除外を反映した送信予定：${audienceTargets!['targetCount']}申込'
+                    '${(audienceTargets!['testExcludedCount'] ?? 0) > 0 ? '（社内テスト参加者${audienceTargets!['testExcludedCount']}申込を除く）' : ''}'
+                    '${(audienceTargets!['audienceExcludedCount'] ?? 0) > 0 ? '（条件に当てはまらない${audienceTargets!['audienceExcludedCount']}申込を除く）' : ''}',
+                    key: const Key('broadcastAudienceCount'),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                const SizedBox(height: 12),
                 if (settings != null) ...[
                   if (savedInfo != null) Text(savedInfo!),
                   OutlinedButton(
@@ -706,9 +1029,14 @@ class _BroadcastPageState extends State<BroadcastPage> {
                       : (v) => setState(() => reviewed = v!),
                 ),
                 FilledButton(
-                  onPressed: busy || !reviewed || attempted ? null : start,
+                  onPressed: busy || !reviewed || attempted || editing != null
+                      ? null
+                      : start,
                   child: const Text('最終確認へ'),
                 ),
+                const Text('「最終確認へ」は今すぐ送信します。日時を指定する場合は、下の「日時を指定して予約」を使います。'),
+                const SizedBox(height: 16),
+                scheduleSection(),
               ],
               if (attempted) ...[
                 const Text(
@@ -719,6 +1047,8 @@ class _BroadcastPageState extends State<BroadcastPage> {
                   child: const Text('同じ送信要求の状態を確認・再開'),
                 ),
               ],
+              const Divider(),
+              scheduleList(),
               const Divider(),
               const Text('送信履歴・配送結果（旧リマインドを含む）'),
               TextButton(

@@ -10,7 +10,7 @@ const {validateTemplateInput} = require('./winner_mail_template');
 const {roundEvent} = require('./reminder_rounds');
 const {collectReminderTargets} = require('./reminder_targets');
 const {isValidParticipantId} = require('../programs');
-const {broadcastSnapshot, composeBroadcastMailFor} = require('./broadcast_message');
+const {broadcastSnapshot, composeBroadcastMailFor, applyBroadcastDelivery} = require('./broadcast_message');
 const TYPES = ['broadcast', 'normal', 'waitlistPromotion', 'reminder1', 'reminder2'];
 const NOTICE = 'これはテストメールです。正式な参加案内ではありません。';
 const hash = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -111,8 +111,10 @@ function createTestMailApi(deps) {
     }
     if (!r.ok && !r.ready) fail('mail-not-ready', (r.problems || []).join(', '));
     const result = marked(r);
-    const message = {to: address(data.to), senderName: result.senderName, subject: result.subject, text: result.text, html: result.html,
+    const base = {to: address(data.to), senderName: result.senderName, subject: result.subject, text: result.text, html: result.html,
       ...(result.attachments?.length ? {attachments: result.attachments} : {})};
+    // 一斉メールのテスト送信は、正式送信と同じ送信元・形式で送る(改修G)
+    const message = data.kind === 'broadcast' ? applyBroadcastDelivery(base, broadcastSnapshot(data.eventId, event, data.draft)) : base;
     return {result, message, fingerprint: hash([data.eventId, data.kind, message])};
   }
   async function preview({data}) {

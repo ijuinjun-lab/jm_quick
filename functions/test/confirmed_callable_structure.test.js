@@ -300,6 +300,13 @@ const AUTHORIZATION_MAP_PHASE_1B = {
   endConfirmedMonitorLink: E_MANAGER,
   getConfirmedMonitorReport: E_MANAGER,
   getConfirmedMonitorSummary: "publicCapabilityCallable",
+  // 改修G・H: 一斉メールの対象者確認と予約送信(イベント管理者以上)
+  listConfirmedBroadcastTargets: E_MANAGER,
+  listConfirmedBroadcastSchedules: E_MANAGER,
+  createConfirmedBroadcastSchedule: E_MANAGER,
+  updateConfirmedBroadcastSchedule: E_MANAGER,
+  cancelConfirmedBroadcastSchedule: E_MANAGER,
+  sendConfirmedBroadcastScheduleNow: E_MANAGER,
   listLegacyEvents: "confirmedCallable:admin",
   getLegacyEventAdminView: "confirmedCallable:admin",
   createLegacyEvent: "confirmedCallable:admin",
@@ -347,7 +354,7 @@ test("Phase 1B: 全exportの入口・認可レベル・対象イベントのreso
   const current = Object.fromEntries(exportsInIndex.map(({name, rhs}) => [name, authorizationOf(rhs)]));
   assert.deepEqual(current, AUTHORIZATION_MAP_PHASE_1B);
   // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本 + 手動配信確認2本 + 一斉メール下書き保存1本
-  assert.equal(exportsInIndex.length, 103); // 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本を追加
+  assert.equal(exportsInIndex.length, 109); // 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
 });
 
 test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていない(残すのはlegacyの明示allowlistだけ)", () => {

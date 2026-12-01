@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'broadcast_mock_extras.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jm_quick/confirmed/broadcast_page.dart';
@@ -34,52 +36,54 @@ void main() {
         final service = TestMailService(
           auth: FakeAuthClient(signedIn: true),
           appCheck: FakeAppCheck(),
-          client: MockClient((req) async {
-            final data = jsonDecode(req.body)['data'] as Map;
-            requests.putIfAbsent(req.url.path, () => []).add(data);
-            final Map<String, dynamic> result = switch (req.url.path) {
-              '/getConfirmedBroadcastSettings' => {
-                'recipients': people,
-                'batchCounts': [
-                  {'sequence': 1, 'count': 3},
-                ],
-                'history': [],
-                'testCandidates': [
-                  {
-                    'participantId': 'internal',
-                    'batchSequence': 1,
-                    'reasons': ['氏名にテスト等の語を含む'],
+          client: MockClient(
+            withBroadcastExtras((req) async {
+              final data = jsonDecode(req.body)['data'] as Map;
+              requests.putIfAbsent(req.url.path, () => []).add(data);
+              final Map<String, dynamic> result = switch (req.url.path) {
+                '/getConfirmedBroadcastSettings' => {
+                  'recipients': people,
+                  'batchCounts': [
+                    {'sequence': 1, 'count': 3},
+                  ],
+                  'history': [],
+                  'testCandidates': [
+                    {
+                      'participantId': 'internal',
+                      'batchSequence': 1,
+                      'reasons': ['氏名にテスト等の語を含む'],
+                    },
+                  ],
+                  'savedDraft': {
+                    'subject': '開催まで１週間！',
+                    'body': '前半本文',
+                    'closingBody': '後半本文',
+                    'includeDetails': true,
+                    'includeQr': false,
+                    'excludedParticipantIds': ['internal'],
+                    'revision': revision,
+                    'updatedAt': '2026-11-17T00:00:00.000Z',
                   },
-                ],
-                'savedDraft': {
-                  'subject': '開催まで１週間！',
-                  'body': '前半本文',
-                  'closingBody': '後半本文',
-                  'includeDetails': true,
-                  'includeQr': false,
-                  'excludedParticipantIds': ['internal'],
-                  'revision': revision,
-                  'updatedAt': '2026-11-17T00:00:00.000Z',
                 },
-              },
-              '/saveConfirmedBroadcastDraft' => {'revision': ++revision},
-              '/previewConfirmedBroadcastMail' => {
-                'subject': '開催まで１週間！',
-                'html': '<p>前半本文</p>',
-                'text': '前半本文',
-                'qrPngBase64': '',
-                'targetCount': 2,
-                'adminExcludedCount': 1,
-                'recipients': people.take(2).toList(),
-                'confirmation': 'c',
-              },
-              _ => throw StateError('unexpected ${req.url.path}'),
-            };
-            return http.Response.bytes(
-              utf8.encode(jsonEncode({'result': result})),
-              200,
-            );
-          }),
+                '/saveConfirmedBroadcastDraft' => {'revision': ++revision},
+                '/previewConfirmedBroadcastMail' => {
+                  'subject': '開催まで１週間！',
+                  'html': '<p>前半本文</p>',
+                  'text': '前半本文',
+                  'qrPngBase64': '',
+                  'targetCount': 2,
+                  'adminExcludedCount': 1,
+                  'recipients': people.take(2).toList(),
+                  'confirmation': 'c',
+                },
+                _ => throw StateError('unexpected ${req.url.path}'),
+              };
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({'result': result})),
+                200,
+              );
+            }),
+          ),
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -116,6 +120,9 @@ void main() {
           'includeQr': false,
           'closingBody': '後半本文',
           'excludedParticipantIds': ['internal'],
+          // 改修G: 新しい画面の原稿は、送信対象の条件と形式を必ず持つ(既定は全参加確定者・HTML)
+          'audience': {'kind': 'all'},
+          'format': 'html',
         });
         expect(find.textContaining('下書きを保存しました（第2版）'), findsOneWidget);
         expect(

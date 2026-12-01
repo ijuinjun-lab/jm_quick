@@ -84,3 +84,31 @@ test("不正なエンドポイント(http・空)・キーなしでは生成で�
   }
   assert.throws(() => createMailApiTransport({endpoint: ENDPOINT, apiKey: "", fetchFn: async () => ({})}), /key/);
 });
+
+// 改修G: 送信元(fromEmail・replyTo)の指定は、mail-apiが sender 機能を持つときだけ渡す(古い版は指定を無視して既定のFromで送るため)
+test("送信元を指定したメッセージは、sender機能のないmail-apiへは送らない(failed)。指定なしは従来どおり送る", async () => {
+  const {createMailApiTransport} = require("../mail_transport");
+  const calls = [];
+  const fetchFn = (features) => async (url, init = {}) => {
+    calls.push(url);
+    if (url.endsWith("/health")) return {ok: true, json: async () => ({ok: true, features})};
+    return {status: 200, json: async () => ({ok: true, messageId: "m1"})};
+  };
+  const old = createMailApiTransport({endpoint: "https://mail.example.invalid", apiKey: "k", fetchFn: fetchFn(["html", "attachments"])});
+  assert.deepEqual(await old.send({to: "a@example.invalid", subject: "s", text: "t", fromEmail: "event@jmcom.co.jp"}), {outcome: "failed", errorCode: "sender-not-supported"});
+  assert.equal(calls.some((u) => u.endsWith("/v1/mail/send")), false);
+  assert.equal((await old.send({to: "a@example.invalid", subject: "s", text: "t"})).outcome, "sent");
+  calls.length = 0;
+  const current = createMailApiTransport({endpoint: "https://mail.example.invalid", apiKey: "k", fetchFn: fetchFn(["html", "attachments", "sender"])});
+  assert.equal((await current.send({to: "a@example.invalid", subject: "s", text: "t", replyTo: "r@example.invalid"})).outcome, "sent");
+  assert.equal((await current.send({to: "a@example.invalid", subject: "s", text: "t", replyTo: "r@example.invalid"})).outcome, "sent");
+  assert.equal(calls.filter((u) => u.endsWith("/health")).length, 1, "対応の確認は1回だけ");
+});
+
+test("認証済みFromの一覧: 対応していないmail-api(404)では supported:false", async () => {
+  const {createMailApiTransport} = require("../mail_transport");
+  const t = (response) => createMailApiTransport({endpoint: "https://mail.example.invalid", apiKey: "k", fetchFn: async () => response});
+  assert.deepEqual(await t({ok: false, status: 404, json: async () => ({})}).senders(), {supported: false, defaultFrom: null, allowedFrom: []});
+  assert.deepEqual(await t({ok: true, status: 200, json: async () => ({ok: true, defaultFrom: "a@jmcom.co.jp", allowedFrom: ["a@jmcom.co.jp", "b@jmcom.co.jp"]})}).senders(),
+    {supported: true, defaultFrom: "a@jmcom.co.jp", allowedFrom: ["a@jmcom.co.jp", "b@jmcom.co.jp"]});
+});

@@ -208,8 +208,9 @@ test("capability: /health が html・attachments 対応と上限を返す(旧版
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
-  assert.deepEqual(body.features, ["html", "attachments"]);
-  assert.deepEqual(FEATURES, ["html", "attachments"]);
+  // 2026-12: 任意の送信元指定(sender)を追加。既存の html・attachments は同じ順番のまま(呼出元は includes で判定する)
+  assert.deepEqual(body.features, ["html", "attachments", "sender"]);
+  assert.deepEqual(FEATURES, ["html", "attachments", "sender"]);
   assert.deepEqual(body.limits.allowedAttachmentContentTypes, ["image/png"]);
   assert.equal(body.limits.maxAttachments, LIMITS.maxAttachments);
   assert.ok(body.limits.maxTotalAttachmentBytes >= body.limits.maxAttachmentBytes);
