@@ -1,7 +1,7 @@
-# 総合改修 本番公開の準備と手順（承認待ち）
+# 総合改修 本番公開の準備・実施記録
 
 対象：JM QUICK（Firebase `jm-quick`）と、共用の mail-api（`jm-common-mail-api`、プロジェクト `jm-event-entry`）。
-この文書は**手順の準備だけ**であり、deploy・push・本番データの変更・SendGridの設定変更は、まだ何も行っていない。
+第1〜5節は公開前の計画・履歴。実施済みの内容は第6節と末尾の当日参加者登録の公開完了記録を参照。今回、共用mail-apiは公開対象に含めていない。
 
 ## 1. 公開する内容
 
@@ -159,3 +159,18 @@
 - Rules／インデックス：差分なし、deployしない。その他のFunctions・共用mail-api・他JMシステムもdeployしない。
 - 終了済みイベントの参加者・資格・受付履歴・メール履歴は読み取りによる件数／ハッシュで公開前後を照合する。書込みを伴う本番スモークテストは実施しない。
 - `docs/device_test_overhaul.md` に当日登録の実機検証項目を追加。NETWORK技術引継ぎ資料は同じコミットに保全する。
+
+## 当日参加者登録 本番公開完了（2026-12-01 17:34 JST）
+
+- 実装コミット：`6a91548fc18f6e0f16bebfb281525dfcf8ab54b3`。origin/mainへpush後、上記Functions 15本（新規2・更新13）とHostingだけをdeploy。ともに終了コード0。
+- 公開先：https://jm-quick.web.app ／ Hosting version `272dbe830dbd8c4e`。
+- Functions：計111本すべてACTIVE。対象15本の配布ZIPからJS・package定義170ファイルずつを照合し、Git内容・ローカルのソースハッシュと完全一致。残り96本のupdateTimeは公開前と同じ。
+- Hosting：Firebase生成の予約ファイル2件を除く配布35ファイルのgzip SHA256がビルドと一致。公開URLのmain.dart.js SHA256は `9025cfb2b1bcc4e9ad17a43cffbffac8aa01c3baf9460e883b6e42bb88e65649`。`/`・`/console`・`/console/walk-in` のHTMLとQR Workerもローカル／Gitと一致。
+- Rules：ローカルと本番の内容が一致し、公開前後でRules releaseは不変。Rules・インデックスはdeployしていない。
+- 新規API2本は、未認証リクエストをHTTP 401 / UNAUTHENTICATEDで拒否。登録を伴う本番スモークテストは行っていない。
+- 全7イベントの11項目（events、participants、programAttendances、importBatches、sendJobs、mailDeliveries、mailLogs、mailJobs、broadcastSchedules、attendanceHistory、sendJobItems）の件数・全内容ハッシュが公開前後で一致。参加者527件、資格795件、受付履歴396件、配送1284件を維持。
+- 11/29終了イベントは従前の10項目のハッシュにも一致。実来場217申込・延べ552名・受付済み311資格を維持。
+- 送信ジョブ28件は全件completedのまま。送信待ち／送信中・予約・有効リマインドはゼロ。公開後の毎分処理3回はjobs / remindersCreated / schedulesStarted / schedulesMissed / processedがすべて0。メール送信は行っていない。
+- 共用mail-api、JM Event Entry、JM EVENT NETWORKのコード・サービスは変更していない。NETWORK技術引継ぎは実装コミットに保全。定員UIなどの追加開発、新規ステージング、終了イベントのデータ書込みも行っていない。
+- 実機手順：`docs/device_test_overhaul.md` の第6節。実機・実カメラ・Excel本体の検証は未実施。テスト専用イベントと架空参加者を用い、今回追加分のメール確認は対象抽出まで（送信しない）。
+- ローカル証跡：`.build/walkin-release-20261201/` のrelease-manifest、verification、function-source-verification、data-before/after、auth-smoke、jobs-after、sweep-afterとdeployログ。個人情報の生データや認証情報はGitへ追加していない。
