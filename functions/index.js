@@ -1137,3 +1137,16 @@ const {createWalkInApi} = require('./confirmed/walk_in_api');
 const walkInApi = createWalkInApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp()});
 exports.getConfirmedWalkInOptions = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, walkInApi.options);
 exports.registerConfirmedWalkIn = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, walkInApi.register);
+
+// クローク管理(預かり品)。入場受付とは独立(書くのはcloakSettings・cloakItemsだけ)。窓口の操作は対象イベントのログイン済み受付スタッフ以上。
+// 設定・半券紛失の返却・取消・訂正・紙台帳入力・履歴はイベント管理者以上。受付キー(アカウントなし)には公開しない。
+const {createCloakApi} = require("./confirmed/cloak_api");
+const cloakApi = createCloakApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp()});
+exports.getConfirmedCloakSettings = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.getSettings, {timeoutSeconds: 30});
+exports.updateConfirmedCloakSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.updateSettings, {timeoutSeconds: 30});
+exports.lookupConfirmedCloak = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.lookup, {timeoutSeconds: 30});
+exports.getConfirmedCloakBoard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.board, {timeoutSeconds: 30});
+exports.depositConfirmedCloakItems = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.deposit, {timeoutSeconds: 30});
+exports.returnConfirmedCloakItem = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.returnItem, {timeoutSeconds: 30});
+exports.manageConfirmedCloakItem = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.manage, {timeoutSeconds: 30});
+exports.getConfirmedCloakHistory = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.history, {timeoutSeconds: 60});

@@ -124,6 +124,13 @@ service cloud.firestore {
       match /history/{historyId} { allow read, write: if false; }
     }
 
+    // クローク管理(設定・預かり品・操作履歴)。Admin SDK(Functions)だけが読み書きする。
+    match /cloakSettings/{eventId} { allow read, write: if false; }
+    match /cloakItems/{itemId} {
+      allow read, write: if false;
+      match /history/{historyId} { allow read, write: if false; }
+    }
+
     match /rateLimits/{documentId} {
       allow read, write: if false;
     }

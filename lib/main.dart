@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 
+import 'confirmed/cloak_page.dart';
 import 'confirmed/assignment_pages.dart';
 import 'confirmed/confirmed_event_list_page.dart';
 import 'confirmed/console_page.dart';
@@ -112,6 +113,12 @@ Widget resolveRoute(Uri uri) => switch (uri.path) {
   '/console/walk-in' => ParticipantSearchRoute(eventId: uri.queryParameters['eventId'],initialWalkIn:true),
   '/console/participants' => ParticipantSearchRoute(
     eventId: uri.queryParameters['eventId'],
+  ),
+  // クローク管理(預かり品。入場受付とは独立)。窓口は対象イベントの受付スタッフ以上、設定はイベント管理者以上。
+  '/console/cloak' => CloakRoute(eventId: uri.queryParameters['eventId']),
+  '/console/cloak/settings' => CloakRoute(
+    eventId: uri.queryParameters['eventId'],
+    settings: true,
   ),
   '/console/scan' => ConfirmedScanReceptionRoute(
     eventId: uri.queryParameters['eventId'],

@@ -13,6 +13,8 @@ import 'attendance_report_page.dart';
 import 'attendance_report_service.dart';
 import 'auth_client.dart';
 import 'auth_gate.dart';
+import 'cloak_page.dart';
+import 'cloak_service.dart';
 import 'event_display.dart';
 import 'event_settings_page.dart';
 import 'event_settings_service.dart';
@@ -51,6 +53,7 @@ const List<String> eventConsoleFeatureLabels = [
   '最終実績Excel出力',
   '名簿・実績報告書(Excel)',
   '主催者モニター',
+  'クローク設定',
 ];
 
 /// 受付スタッフに見せる機能(受付系だけ)。
@@ -82,10 +85,12 @@ class ConfirmedConsolePage extends StatelessWidget {
     AttendanceReportService? attendanceReportService,
     EventSettingsService? eventSettingsService,
     MonitorAdminService? monitorAdminService,
+    CallableCloakService? cloakService,
     this.initialEventId,
   }) : authClient = authClient ?? FirebaseAuthClient(),
        _eventSettingsService = eventSettingsService,
        _monitorAdminService = monitorAdminService,
+       _cloakService = cloakService,
        _receptionStaffKeyIssuer = receptionStaffKeyIssuer,
        _attendanceReportService = attendanceReportService,
        _accessService = accessService,
@@ -121,6 +126,9 @@ class ConfirmedConsolePage extends StatelessWidget {
   final EventSettingsService? _eventSettingsService;
   final MonitorAdminService? _monitorAdminService;
 
+  // クローク管理の入口の表示(getConfirmedCloakSettings。有効なイベントでだけ出す)。
+  final CallableCloakService? _cloakService;
+
   /// URLの`?eventId=…`(イベント一覧からの選択・イベント作成直後に渡される)。利用者が入力する欄は無い。
   final String? initialEventId;
 
@@ -132,6 +140,9 @@ class ConfirmedConsolePage extends StatelessWidget {
   ReceptionStaffKeyIssuer get _keyIssuer =>
       _receptionStaffKeyIssuer ??
       CallableReceptionStaffKeyIssuer(authClient: authClient);
+
+  CallableCloakService get _cloak =>
+      _cloakService ?? CallableCloakService(authClient: authClient);
 
   /// イベント管理画面(システム管理者・イベント管理者で共通。表示するroleの名前だけが違う)。
   Widget _eventConsole(
@@ -162,6 +173,7 @@ class ConfirmedConsolePage extends StatelessWidget {
     monitorAdminService:
         _monitorAdminService ??
         CallableMonitorAdminService(authClient: authClient),
+    cloakService: _cloak,
   );
 
   @override
@@ -178,6 +190,7 @@ class ConfirmedConsolePage extends StatelessWidget {
       signOut: signOut,
       service: _assignments,
       receptionStaffKeyIssuer: _keyIssuer,
+      cloakService: _cloak,
       managerConsole: (eventId) =>
           _eventConsole(eventId, signOut, EventRole.eventManager.label),
     ),
@@ -404,6 +417,7 @@ class _EventConsole extends StatefulWidget {
     required this.attendanceReportService,
     required this.eventSettingsService,
     required this.monitorAdminService,
+    required this.cloakService,
     required this.viewerLabel,
   });
   final String eventId;
@@ -418,6 +432,7 @@ class _EventConsole extends StatefulWidget {
   final AttendanceReportService attendanceReportService;
   final EventSettingsService eventSettingsService;
   final MonitorAdminService monitorAdminService;
+  final CallableCloakService cloakService;
 
   /// ログイン中のroleの名前(システム管理者・イベント管理者)。
   final String viewerLabel;
@@ -430,6 +445,7 @@ class _EventConsoleState extends State<_EventConsole> {
   ImportEventSummary? event;
   String? error;
   bool loading = true;
+  int cloakGeneration = 0; // クローク設定から戻ったときに、入口の表示を読み直す
 
   @override
   void initState() {
@@ -591,6 +607,12 @@ class _EventConsoleState extends State<_EventConsole> {
                     ),
                   ),
                 ),
+                // クローク管理の有効・無効、種別、保管上限(イベント管理者以上)。戻ったら入口の表示を更新する。
+                'クローク設定': () => Navigator.of(context)
+                    .pushNamed(cloakPath(id, settings: true))
+                    .then((_) {
+                      if (mounted) setState(() => cloakGeneration += 1);
+                    }),
                 '当選メール設定': () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => WinnerMailPage(
@@ -616,7 +638,15 @@ class _EventConsoleState extends State<_EventConsole> {
                 '最終実績Excel出力': '参加者・受付結果をExcelで出力します。データは変更されません。',
                 '名簿・実績報告書(Excel)': 'プログラム別・全実来場者・未来場者の名簿と、実績報告書をExcelで出力します',
                 '主催者モニター': '主催者がログインせずに来場状況を見られる閲覧URL・QRの発行と公開終了',
+                'クローク設定': 'クローク管理を使用するか、預かり品の種別、保管上限を設定します',
               },
+            ),
+          if (event != null)
+            CloakMenuGate(
+              key: ValueKey('cloak-$cloakGeneration'),
+              eventId: id,
+              service: widget.cloakService,
+              builder: _cloakMenu,
             ),
         ],
       ),
@@ -705,6 +735,7 @@ class _ScopedHome extends StatefulWidget {
     required this.signOut,
     required this.service,
     required this.receptionStaffKeyIssuer,
+    required this.cloakService,
     required this.managerConsole,
   });
 
@@ -713,6 +744,7 @@ class _ScopedHome extends StatefulWidget {
   final Future<void> Function() signOut;
   final AssignmentService service;
   final ReceptionStaffKeyIssuer receptionStaffKeyIssuer;
+  final CallableCloakService cloakService;
   final Widget Function(String eventId) managerConsole;
 
   @override
@@ -729,6 +761,7 @@ class _ScopedHomeState extends State<_ScopedHome> {
           signOut: widget.signOut,
           hasOthers: hasOthers,
           receptionStaffKeyIssuer: widget.receptionStaffKeyIssuer,
+          cloakService: widget.cloakService,
         );
 
   @override
@@ -860,8 +893,10 @@ class _StaffEventHome extends StatelessWidget {
     required this.signOut,
     required this.hasOthers,
     required this.receptionStaffKeyIssuer,
+    required this.cloakService,
   });
   final MyEvent event;
+  final CallableCloakService cloakService;
   final ReceptionStaffKeyIssuer receptionStaffKeyIssuer;
   final Future<void> Function() signOut;
 
@@ -924,6 +959,11 @@ class _StaffEventHome extends StatelessWidget {
           onTap: () => Navigator.of(context).pushNamed(
             '/console/participants?eventId=${Uri.encodeQueryComponent(event.eventId)}',
           ),
+        ),
+        CloakMenuGate(
+          eventId: event.eventId,
+          service: cloakService,
+          builder: _cloakMenu,
         ),
         const SizedBox(height: 8),
         _MenuCard(label: '当日参加者登録',icon:Icons.person_add,description:'当日参加者を登録して、そのまま受付する',
@@ -992,6 +1032,17 @@ class _StaffHome extends StatelessWidget {
     ),
   );
 }
+
+/// クローク管理の入口(有効なイベントでだけ表示する)。
+Widget _cloakMenu(BuildContext context, VoidCallback open) => Padding(
+  padding: const EdgeInsets.only(top: 8),
+  child: _MenuCard(
+    label: 'クローク管理',
+    icon: Icons.luggage,
+    description: 'ベビーカーや手荷物の預かり・返却',
+    onTap: open,
+  ),
+);
 
 /// 機能の一覧(ログイン中のロール表示・機能リスト・ログアウト)。管理トップ・イベント管理・受付スタッフで共通。
 class _FeatureCard extends StatelessWidget {
