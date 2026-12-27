@@ -21,6 +21,7 @@ import 'cloak_export.dart';
 import 'cloak_service.dart';
 import 'cloak_tags_page.dart';
 import 'cloak_widgets.dart';
+import 'event_archive.dart';
 import 'xlsx_workbook.dart' show xlsxMimeType;
 
 const cloakPollInterval = Duration(seconds: 10);
@@ -279,10 +280,11 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
           if (s == null && loadError == null) const LinearProgressIndicator(),
           if (s == null && loadError != null)
             OutlinedButton(onPressed: refresh, child: const Text('再試行')),
+          if (s?.eventArchived == true) const ArchivedNotice(),
           if (s != null && !s.enabled)
             CloakSection(
               child: Text(
-                s.canManage
+                s.canManage && !s.eventArchived
                     ? 'このイベントではクローク管理を使用していません。イベント管理の「クローク設定」で有効にしてください。'
                     : 'このイベントではクローク管理を使用していません。',
               ),
@@ -293,7 +295,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
-            CloakPendingNotice(
+            if (!s.eventArchived) CloakPendingNotice(
               operations: operations,
               onResolved: (result, refused) {
                 setState(() {
@@ -308,7 +310,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
             if (_message != null)
               CloakNotice(_message!, color: _refused ? cloakError : cloakOk),
             CloakCounts(settings: s),
-            menu(
+            if (!s.eventArchived) menu(
               '預かり受付',
               Icons.move_to_inbox,
               '参加者のQRと、番号札のQRを読み取って預かる',
@@ -319,7 +321,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
               ),
               primary: true,
             ),
-            menu(
+            if (!s.eventArchived) menu(
               '返却受付',
               Icons.outbox,
               'お客様控えと、品物の番号札のQRを照合して返却する',
@@ -343,7 +345,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
               (_) => CloakBoardPage(operations: operations, unreturned: true),
             ),
             if (s.canManage) ...[
-              menu(
+              if (!s.eventArchived) menu(
                 '紙台帳から入力',
                 Icons.edit_note,
                 '通信障害などで紙に記録した預かりを、後から登録する',
@@ -374,6 +376,7 @@ class CloakSettingsPage extends StatefulWidget {
 class _CloakSettingsPageState extends State<CloakSettingsPage> {
   CloakSettings? _saved;
   bool _enabled = false, _busy = false;
+  bool get _archived => _saved?.eventArchived == true;
   final _capacity = TextEditingController();
   final _types = <({String? id, TextEditingController name})>[];
   String? _error;
@@ -498,6 +501,7 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
         if (_busy) const LinearProgressIndicator(),
         if (_error != null) CloakNotice(_error!),
         if (_message != null) CloakNotice(_message!, color: cloakOk),
+        if (_archived) const ArchivedNotice(),
         if (_saved != null)
           CloakSection(
             child: Column(
@@ -513,7 +517,9 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
                   title: const Text('このイベントでクローク管理を使用する'),
                   subtitle: const Text('有効にすると、受付スタッフの画面に「クローク管理」が表示されます'),
                   value: _enabled,
-                  onChanged: _busy ? null : (v) => setState(() => _enabled = v),
+                  onChanged: _busy || _archived
+                      ? null
+                      : (v) => setState(() => _enabled = v),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -564,7 +570,7 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
-                    onPressed: _busy || _types.length >= 20
+                    onPressed: _busy || _archived || _types.length >= 20
                         ? null
                         : () => setState(
                             () => _types.add((
@@ -579,7 +585,7 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
                 const SizedBox(height: 8),
                 FilledButton(
                   key: const Key('cloak-save-settings'),
-                  onPressed: _busy ? null : _save,
+                  onPressed: _busy || _archived ? null : _save,
                   child: const Text('保存する'),
                 ),
               ],
@@ -609,7 +615,9 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
                 const SizedBox(height: 10),
                 FilledButton.tonalIcon(
                   key: const Key('cloak-open-tags'),
-                  onPressed: _busy || _saved!.revision == 0 ? null : _openTags,
+                  onPressed: _busy || _archived || _saved!.revision == 0
+                      ? null
+                      : _openTags,
                   icon: const Icon(Icons.qr_code_2),
                   label: const Text('番号札の発行・印刷'),
                 ),
@@ -965,7 +973,8 @@ class _CloakItemPageState extends State<CloakItemPage> {
   Widget build(BuildContext context) {
     final item = _item;
     final pending = widget.operations.pending != null && !_busy;
-    final manage = widget.settings.canManage && !pending;
+    final archived = widget.settings.eventArchived;
+    final manage = widget.settings.canManage && !pending && !archived;
     Widget action(String label, VoidCallback onPressed) =>
         OutlinedButton(onPressed: _busy ? null : onPressed, child: Text(label));
     return PageFrame(
@@ -976,7 +985,7 @@ class _CloakItemPageState extends State<CloakItemPage> {
           if (_busy) const LinearProgressIndicator(),
           if (_message != null) CloakNotice(_message!, color: cloakOk),
           if (_error != null) CloakNotice(_error!),
-          if (pending)
+          if (pending && !archived)
             CloakPendingNotice(
               operations: widget.operations,
               onResolved: (result, refused) async {

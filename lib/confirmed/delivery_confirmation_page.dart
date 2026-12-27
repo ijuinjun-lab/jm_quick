@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'delivery_confirmation_service.dart';
+import 'event_archive.dart';
 import 'mail_html_preview.dart';
 
 class DeliveryConfirmationPage extends StatefulWidget {
@@ -42,7 +43,8 @@ class _DeliveryConfirmationPageState extends State<DeliveryConfirmationPage> {
     super.dispose();
   }
 
-  bool get canManage => settings?['canManage'] == true;
+  bool get archived => settings?['eventArchived'] == true;
+  bool get canManage => settings?['canManage'] == true && !archived;
   Future<Map<String, dynamic>> call(
     String name, [
     Map<String, dynamic> data = const {},
@@ -172,6 +174,7 @@ class _DeliveryConfirmationPageState extends State<DeliveryConfirmationPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (archived) const ArchivedNotice(),
               const Text(
                 '正式配信完了後に、サンプルのメールと配送結果を確認先へ送ります。参加者・資格・正式配信件数は増えません。',
               ),
@@ -183,7 +186,7 @@ class _DeliveryConfirmationPageState extends State<DeliveryConfirmationPage> {
                 child: const Text('設定・履歴を更新'),
               ),
               if (settings != null) ...[
-                if (!canManage) const Text('確認先の変更はシステム管理者のみ可能です。'),
+                if (!canManage && !archived) const Text('確認先の変更はシステム管理者のみ可能です。'),
                 SwitchListTile(
                   title: const Text('配信確認を有効にする'),
                   value: enabled,
@@ -327,7 +330,7 @@ class _DeliveryConfirmationPageState extends State<DeliveryConfirmationPage> {
                     subtitle: Text(
                       '${statuses[d['status']] ?? d['status']} / 試行${d['attemptCount']}回\n送信日時：${d['sentAt'] ?? '未記録'}',
                     ),
-                    trailing: d['status'] == 'failed'
+                    trailing: d['status'] == 'failed' && !archived
                         ? TextButton(
                             onPressed: busy
                                 ? null
@@ -353,7 +356,7 @@ class _DeliveryConfirmationPageState extends State<DeliveryConfirmationPage> {
                           )
                         : null,
                   ),
-                OutlinedButton(
+                if (!archived) OutlinedButton(
                   onPressed: busy
                       ? null
                       : () async {

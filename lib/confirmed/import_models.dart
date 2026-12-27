@@ -1095,6 +1095,8 @@ class ImportEventSummary {
     required this.venue,
     required this.programs,
     this.endAt,
+    this.archived = false,
+    this.isTestEvent = false,
   });
   factory ImportEventSummary.fromJson(Map<String, dynamic> json) =>
       ImportEventSummary(
@@ -1103,6 +1105,8 @@ class ImportEventSummary {
         startAt: DateTime.tryParse(json['startAt'] as String? ?? '')?.toLocal(),
         endAt: DateTime.tryParse(json['endAt'] as String? ?? '')?.toLocal(),
         venue: json['venue'] as String? ?? '',
+        archived: json['archived'] == true || json['eventArchived'] == true,
+        isTestEvent: json['isTestEvent'] == true,
         programs: [
           for (final p
               in (json['programs'] is List
@@ -1124,6 +1128,10 @@ class ImportEventSummary {
   final DateTime? endAt;
   final String venue;
   final List<({String programId, String name, int order})> programs;
+
+  /// アーカイブ済み(閲覧・出力だけ)・テストイベントの区分。
+  final bool archived;
+  final bool isTestEvent;
 }
 
 /// preview・commitの判定コード(サーバーの issueCodes)の表示名。未知のコードはそのまま表示する。

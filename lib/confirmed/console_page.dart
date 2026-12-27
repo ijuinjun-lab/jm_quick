@@ -15,6 +15,9 @@ import 'auth_client.dart';
 import 'auth_gate.dart';
 import 'cloak_page.dart';
 import 'cloak_service.dart';
+import 'event_archive.dart';
+import 'event_archive_page.dart';
+import 'event_archive_service.dart';
 import 'event_display.dart';
 import 'event_settings_page.dart';
 import 'event_settings_service.dart';
@@ -56,6 +59,29 @@ const List<String> eventConsoleFeatureLabels = [
   'クローク設定',
 ];
 
+/// アーカイブ済みのイベントに表示する機能(閲覧・出力だけ)。表示名 → 開く機能。
+const Map<String, String> archivedConsoleFeatures = {
+  'イベント情報': 'イベント設定',
+  '参加者検索': '参加者検索・QR表示',
+  '受付状況一覧': '受付状況一覧',
+  '最終実績Excel出力': '最終実績Excel出力',
+  '名簿・実績報告書(Excel)': '名簿・実績報告書(Excel)',
+  '当選メールの送信履歴': '当選メール送信',
+  '一斉メールの送信履歴': '一斉メール送信',
+  '配信確認メールの履歴': '配信確認先',
+};
+
+const _archivedDescriptions = {
+  'イベント情報': 'イベント名・日時・会場などを確認する',
+  '参加者検索': '氏名などで参加者を探し、参加内容と受付の記録を確認する',
+  '受付状況一覧': '受付状況の集計・参加者の一覧と、CSVの出力',
+  '最終実績Excel出力': '参加者・受付結果をExcelで出力する',
+  '名簿・実績報告書(Excel)': '名簿と実績報告書をExcelで出力する',
+  '当選メールの送信履歴': '取込回ごとの送信結果と、宛先ごとの状態',
+  '一斉メールの送信履歴': '予約と送信の履歴、宛先ごとの結果',
+  '配信確認メールの履歴': '確認先へ送ったメールの内容と結果',
+};
+
 /// 受付スタッフに見せる機能(受付系だけ)。
 const List<String> staffFeatureLabels = ['当日の受付', '参加者検索', '当日参加者登録'];
 
@@ -86,11 +112,13 @@ class ConfirmedConsolePage extends StatelessWidget {
     EventSettingsService? eventSettingsService,
     MonitorAdminService? monitorAdminService,
     CallableCloakService? cloakService,
+    EventArchiveService? eventArchiveService,
     this.initialEventId,
   }) : authClient = authClient ?? FirebaseAuthClient(),
        _eventSettingsService = eventSettingsService,
        _monitorAdminService = monitorAdminService,
        _cloakService = cloakService,
+       _eventArchiveService = eventArchiveService,
        _receptionStaffKeyIssuer = receptionStaffKeyIssuer,
        _attendanceReportService = attendanceReportService,
        _accessService = accessService,
@@ -129,6 +157,9 @@ class ConfirmedConsolePage extends StatelessWidget {
   // クローク管理の入口の表示(getConfirmedCloakSettings。有効なイベントでだけ出す)。
   final CallableCloakService? _cloakService;
 
+  // アーカイブ・復元・テストイベントの区分(システム管理者専用)。
+  final EventArchiveService? _eventArchiveService;
+
   /// URLの`?eventId=…`(イベント一覧からの選択・イベント作成直後に渡される)。利用者が入力する欄は無い。
   final String? initialEventId;
 
@@ -148,8 +179,10 @@ class ConfirmedConsolePage extends StatelessWidget {
   Widget _eventConsole(
     String eventId,
     Future<void> Function() signOut,
-    String viewerLabel,
-  ) => _EventConsole(
+    String viewerLabel, {
+    EventArchiveService? archiveService,
+  }) => _EventConsole(
+    archiveService: archiveService,
     eventId: eventId,
     signOut: signOut,
     viewerLabel: viewerLabel,
@@ -183,7 +216,14 @@ class ConfirmedConsolePage extends StatelessWidget {
         _accessService ?? CallableAccessService(authClient: authClient),
     adminBuilder: (context, signOut) => _eventId.isEmpty
         ? _ConsoleTop(signOut: signOut)
-        : _eventConsole(_eventId, signOut, systemAdminLabel),
+        : _eventConsole(
+            _eventId,
+            signOut,
+            systemAdminLabel,
+            archiveService:
+                _eventArchiveService ??
+                CallableEventArchiveService(authClient: authClient),
+          ),
     // Phase 3: イベント管理者・スタッフ(担当イベントだけ)。担当はサーバー(listMyEvents)が返したものだけを表示する。
     eventScopedBuilder: (context, signOut, assignments) => _ScopedHome(
       eventId: _eventId,
@@ -337,6 +377,7 @@ class _SectionHeading extends StatelessWidget {
 /// 管理トップの機能1件。onTapが無い機能は「準備中」badge付きの押せない表示にする。
 class _MenuCard extends StatelessWidget {
   const _MenuCard({
+    super.key,
     required this.label,
     required this.icon,
     required this.description,
@@ -419,7 +460,11 @@ class _EventConsole extends StatefulWidget {
     required this.monitorAdminService,
     required this.cloakService,
     required this.viewerLabel,
+    this.archiveService,
   });
+
+  /// アーカイブ・復元・区分の変更(システム管理者のときだけ渡す)。
+  final EventArchiveService? archiveService;
   final String eventId;
   final Future<void> Function() signOut;
   final ImportService service;
@@ -471,9 +516,149 @@ class _EventConsoleState extends State<_EventConsole> {
     }
   }
 
+  /// 機能ごとの遷移(通常・アーカイブ済みで共通)。イベントを読み込んだ後にだけ使う。
+  Map<String, VoidCallback> _actions(BuildContext context) {
+    final id = widget.eventId;
+    return {
+      // イベントの基本情報の確認・修正(システム管理者・このイベントのイベント管理者)。戻ったら、この画面の
+      // イベント情報(名前・日時・会場。受付状況一覧・最終実績Excelの欠席判定にも渡す)を読み直す。
+      'イベント設定': () => Navigator.of(context)
+          .push(
+            MaterialPageRoute<void>(
+              builder: (_) => EventSettingsPage(
+                eventId: id,
+                service: widget.eventSettingsService,
+              ),
+            ),
+          )
+          .then((_) {
+            if (mounted) _load();
+          }),
+      // Phase 3: このイベントの受付スタッフの追加・解除(システム管理者・このイベントのイベント管理者)。
+      'スタッフ管理': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => EventAssignmentPage(
+            eventId: id,
+            eventName: event!.eventName,
+            targetRole: EventRole.staff,
+            service: widget.assignmentService,
+          ),
+        ),
+      ),
+      // 参加者ファイル取込画面へ遷移する(このイベント固定。再びイベントを選ばせない)。
+      // ファイル選択はここでは開かない(取込画面で通知種別を選んでから「参加者ファイルを選択」で開く)。
+      '参加者ファイル取込': () => Navigator.of(context).pushNamed(
+        '/console/import?eventId=${Uri.encodeQueryComponent(id)}',
+      ),
+      // Phase 11L: PC(このイベント管理画面)自身のカメラは起動しない。「受付スタッフ用QR」
+      // (アカウント不要の受付端末の入口`/reception/staff?eventId=…&key=…`。このイベント専用の受付キーつき。
+      // participantId/publicIdは含まない)を表示する画面へ遷移する(カメラはスマホ側だけで使う)。
+      '受付': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ConfirmedReceptionStaffQrPage(
+            eventId: id,
+            eventName: event!.eventName,
+            issuer: widget.receptionStaffKeyIssuer,
+          ),
+        ),
+      ),
+      // 参加者検索・正式QR表示・QRなし直接受付(改修B・C)
+      '当日参加者登録': () => Navigator.of(context).pushNamed('/console/walk-in?eventId=${Uri.encodeQueryComponent(id)}'),
+      '参加者検索・QR表示': () => Navigator.of(context).pushNamed(
+        '/console/participants?eventId=${Uri.encodeQueryComponent(id)}',
+      ),
+      '配信確認先': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DeliveryConfirmationPage(eventId: id),
+        ),
+      ),
+      '一斉メール送信': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BroadcastPage(
+            eventId: id,
+            service: widget.broadcastService,
+          ),
+        ),
+      ),
+      '当選メール送信': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => WinnerSendPage(
+            initialEventId: id,
+            service: widget.winnerSendService,
+            mailService: widget.winnerMailService,
+          ),
+        ),
+      ),
+      // 主催者用の受付状況一覧(閲覧のみ。最終実績と同じ読み取り専用API・同じ権限。手動更新のみ)。
+      '受付状況一覧': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ReceptionStatusPage(
+            eventId: id,
+            eventName: event!.eventName,
+            service: widget.attendanceReportService,
+            // 欠席判定用(このイベント管理画面が既に取得した値。追加の通信はしない)
+            eventStartAt: event!.startAt,
+            eventEndAt: event!.endAt,
+          ),
+        ),
+      ),
+      // イベント終了後の最終実績(参加者・受付結果)をExcelで出力する(読み取りのみ)。
+      '最終実績Excel出力': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => AttendanceReportPage(
+            eventId: id,
+            eventName: event!.eventName,
+            service: widget.attendanceReportService,
+            // 欠席判定用(このイベント管理画面が既に取得した値。追加の通信はしない)
+            eventStartAt: event!.startAt,
+            eventEndAt: event!.endAt,
+          ),
+        ),
+      ),
+      // 改修F: 名簿①〜③・報告書④⑤(イベント管理者以上。読み取りのみ)
+      '名簿・実績報告書(Excel)': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ReportExportPage(
+            eventId: id,
+            eventName: event!.eventName,
+            reportService: widget.attendanceReportService,
+            monitorService: widget.monitorAdminService,
+          ),
+        ),
+      ),
+      // 改修E: 主催者向けモニター(閲覧URL・QRの発行、期限、無効化、公開終了)
+      '主催者モニター': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => MonitorAdminPage(
+            eventId: id,
+            eventName: event!.eventName,
+            service: widget.monitorAdminService,
+          ),
+        ),
+      ),
+      // クローク管理の有効・無効、種別、保管上限(イベント管理者以上)。戻ったら入口の表示を更新する。
+      'クローク設定': () => Navigator.of(context)
+          .pushNamed(cloakPath(id, settings: true))
+          .then((_) {
+            if (mounted) setState(() => cloakGeneration += 1);
+          }),
+      '当選メール設定': () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => WinnerMailPage(
+            initialEventId: id,
+            service: widget.winnerMailService,
+            loadPreviewBatches: widget.winnerSendService.listBatches,
+          ),
+        ),
+      ),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final id = widget.eventId;
+    final actions = _actions(context);
+    final archived = event?.archived == true;
     return PageFrame(
       title: 'イベント管理',
       child: Column(
@@ -485,144 +670,24 @@ class _EventConsoleState extends State<_EventConsole> {
             event: event,
             onRetry: _load,
           ),
-          if (event != null)
+          if (archived) const ArchivedNotice(),
+          if (archived)
+            _FeatureCard(
+              roleLabel: widget.viewerLabel,
+              features: archivedConsoleFeatures.keys.toList(),
+              signOut: widget.signOut,
+              actions: {
+                for (final e in archivedConsoleFeatures.entries)
+                  e.key: actions[e.value]!,
+              },
+              descriptions: _archivedDescriptions,
+            )
+          else if (event != null)
             _FeatureCard(
               roleLabel: widget.viewerLabel,
               features: eventConsoleFeatureLabels,
               signOut: widget.signOut,
-              actions: {
-                // イベントの基本情報の確認・修正(システム管理者・このイベントのイベント管理者)。戻ったら、この画面の
-                // イベント情報(名前・日時・会場。受付状況一覧・最終実績Excelの欠席判定にも渡す)を読み直す。
-                'イベント設定': () => Navigator.of(context)
-                    .push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => EventSettingsPage(
-                          eventId: id,
-                          service: widget.eventSettingsService,
-                        ),
-                      ),
-                    )
-                    .then((_) {
-                      if (mounted) _load();
-                    }),
-                // Phase 3: このイベントの受付スタッフの追加・解除(システム管理者・このイベントのイベント管理者)。
-                'スタッフ管理': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => EventAssignmentPage(
-                      eventId: id,
-                      eventName: event!.eventName,
-                      targetRole: EventRole.staff,
-                      service: widget.assignmentService,
-                    ),
-                  ),
-                ),
-                // 参加者ファイル取込画面へ遷移する(このイベント固定。再びイベントを選ばせない)。
-                // ファイル選択はここでは開かない(取込画面で通知種別を選んでから「参加者ファイルを選択」で開く)。
-                '参加者ファイル取込': () => Navigator.of(context).pushNamed(
-                  '/console/import?eventId=${Uri.encodeQueryComponent(id)}',
-                ),
-                // Phase 11L: PC(このイベント管理画面)自身のカメラは起動しない。「受付スタッフ用QR」
-                // (アカウント不要の受付端末の入口`/reception/staff?eventId=…&key=…`。このイベント専用の受付キーつき。
-                // participantId/publicIdは含まない)を表示する画面へ遷移する(カメラはスマホ側だけで使う)。
-                '受付': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ConfirmedReceptionStaffQrPage(
-                      eventId: id,
-                      eventName: event!.eventName,
-                      issuer: widget.receptionStaffKeyIssuer,
-                    ),
-                  ),
-                ),
-                // 参加者検索・正式QR表示・QRなし直接受付(改修B・C)
-                '当日参加者登録': () => Navigator.of(context).pushNamed('/console/walk-in?eventId=${Uri.encodeQueryComponent(id)}'),
-                '参加者検索・QR表示': () => Navigator.of(context).pushNamed(
-                  '/console/participants?eventId=${Uri.encodeQueryComponent(id)}',
-                ),
-                '配信確認先': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => DeliveryConfirmationPage(eventId: id),
-                  ),
-                ),
-                '一斉メール送信': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => BroadcastPage(
-                      eventId: id,
-                      service: widget.broadcastService,
-                    ),
-                  ),
-                ),
-                '当選メール送信': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => WinnerSendPage(
-                      initialEventId: id,
-                      service: widget.winnerSendService,
-                      mailService: widget.winnerMailService,
-                    ),
-                  ),
-                ),
-                // 主催者用の受付状況一覧(閲覧のみ。最終実績と同じ読み取り専用API・同じ権限。手動更新のみ)。
-                '受付状況一覧': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ReceptionStatusPage(
-                      eventId: id,
-                      eventName: event!.eventName,
-                      service: widget.attendanceReportService,
-                      // 欠席判定用(このイベント管理画面が既に取得した値。追加の通信はしない)
-                      eventStartAt: event!.startAt,
-                      eventEndAt: event!.endAt,
-                    ),
-                  ),
-                ),
-                // イベント終了後の最終実績(参加者・受付結果)をExcelで出力する(読み取りのみ)。
-                '最終実績Excel出力': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => AttendanceReportPage(
-                      eventId: id,
-                      eventName: event!.eventName,
-                      service: widget.attendanceReportService,
-                      // 欠席判定用(このイベント管理画面が既に取得した値。追加の通信はしない)
-                      eventStartAt: event!.startAt,
-                      eventEndAt: event!.endAt,
-                    ),
-                  ),
-                ),
-                // 改修F: 名簿①〜③・報告書④⑤(イベント管理者以上。読み取りのみ)
-                '名簿・実績報告書(Excel)': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ReportExportPage(
-                      eventId: id,
-                      eventName: event!.eventName,
-                      reportService: widget.attendanceReportService,
-                      monitorService: widget.monitorAdminService,
-                    ),
-                  ),
-                ),
-                // 改修E: 主催者向けモニター(閲覧URL・QRの発行、期限、無効化、公開終了)
-                '主催者モニター': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => MonitorAdminPage(
-                      eventId: id,
-                      eventName: event!.eventName,
-                      service: widget.monitorAdminService,
-                    ),
-                  ),
-                ),
-                // クローク管理の有効・無効、種別、保管上限(イベント管理者以上)。戻ったら入口の表示を更新する。
-                'クローク設定': () => Navigator.of(context)
-                    .pushNamed(cloakPath(id, settings: true))
-                    .then((_) {
-                      if (mounted) setState(() => cloakGeneration += 1);
-                    }),
-                '当選メール設定': () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => WinnerMailPage(
-                      initialEventId: id,
-                      service: widget.winnerMailService,
-                      loadPreviewBatches: widget.winnerSendService.listBatches,
-                    ),
-                  ),
-                ),
-              },
+              actions: actions,
               descriptions: const {
                 'イベント設定': 'イベント名・日時・会場などの基本情報を確認・修正します',
                 '参加者ファイル取込': 'Excel／CSVの参加者ファイルを検証して取り込みます(メールは送信されません)',
@@ -646,7 +711,33 @@ class _EventConsoleState extends State<_EventConsole> {
               key: ValueKey('cloak-$cloakGeneration'),
               eventId: id,
               service: widget.cloakService,
-              builder: _cloakMenu,
+              builder: archived ? _cloakArchivedMenu : _cloakMenu,
+            ),
+          if (event != null && widget.archiveService != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _MenuCard(
+                key: const Key('event-archive-menu'),
+                label: archived ? 'イベントの復元' : 'アーカイブ・テスト区分',
+                icon: archived
+                    ? Icons.unarchive_outlined
+                    : Icons.archive_outlined,
+                description: archived
+                    ? '元の一覧へ戻し、運営の操作を再びできるようにする'
+                    : '終了したイベントを閲覧専用にする・テストイベントとして分ける',
+                onTap: () => Navigator.of(context)
+                    .push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => EventArchivePage(
+                          eventId: id,
+                          service: widget.archiveService!,
+                        ),
+                      ),
+                    )
+                    .then((_) {
+                      if (mounted) _load();
+                    }),
+              ),
             ),
         ],
       ),
@@ -716,6 +807,12 @@ class _EventHeaderCard extends StatelessWidget {
               label: '会場',
               value: venueDisplayText(event!.venue),
             ),
+            if (event!.isTestEvent)
+              const StackedInfoRow(
+                key: Key('event-header-test'),
+                label: '区分',
+                value: 'テストイベント',
+              ),
           ],
         ],
       ),
@@ -824,7 +921,7 @@ class _ScopedHomeState extends State<_ScopedHome> {
             const SizedBox(height: 20),
             const _SectionHeading('担当イベント'),
             const SizedBox(height: 8),
-            MyEventList(
+            CategorizedMyEventList(
               events: list,
               onTap: (event) => Navigator.of(context).pushNamed(
                 '/console?eventId=${Uri.encodeQueryComponent(event.eventId)}',
@@ -935,9 +1032,10 @@ class _StaffEventHome extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 20),
-        const _SectionHeading('受付'),
+        if (event.archived) const ArchivedNotice(),
+        _SectionHeading(event.archived ? '閲覧' : '受付'),
         const SizedBox(height: 8),
-        _MenuCard(
+        if (!event.archived) _MenuCard(
           label: '受付',
           icon: Icons.qr_code_2,
           description: '受付スタッフ用QRを表示する',
@@ -951,11 +1049,13 @@ class _StaffEventHome extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        if (!event.archived) const SizedBox(height: 8),
         _MenuCard(
-          label: '参加者検索・QR表示',
+          label: event.archived ? '参加者検索' : '参加者検索・QR表示',
           icon: Icons.person_search,
-          description: '氏名などで参加者を探し、QRを表示する(QRなしの受付もできる)',
+          description: event.archived
+              ? '氏名などで参加者を探し、受付の記録を確認する'
+              : '氏名などで参加者を探し、QRを表示する(QRなしの受付もできる)',
           onTap: () => Navigator.of(context).pushNamed(
             '/console/participants?eventId=${Uri.encodeQueryComponent(event.eventId)}',
           ),
@@ -963,10 +1063,10 @@ class _StaffEventHome extends StatelessWidget {
         CloakMenuGate(
           eventId: event.eventId,
           service: cloakService,
-          builder: _cloakMenu,
+          builder: event.archived ? _cloakArchivedMenu : _cloakMenu,
         ),
-        const SizedBox(height: 8),
-        _MenuCard(label: '当日参加者登録',icon:Icons.person_add,description:'当日参加者を登録して、そのまま受付する',
+        if (!event.archived) const SizedBox(height: 8),
+        if (!event.archived) _MenuCard(label: '当日参加者登録',icon:Icons.person_add,description:'当日参加者を登録して、そのまま受付する',
           onTap: () => Navigator.of(context).pushNamed('/console/walk-in?eventId=${Uri.encodeQueryComponent(event.eventId)}')),
         if (hasOthers) ...[
           const SizedBox(height: 12),
@@ -1040,6 +1140,16 @@ Widget _cloakMenu(BuildContext context, VoidCallback open) => Padding(
     label: 'クローク管理',
     icon: Icons.luggage,
     description: 'ベビーカーや手荷物の預かり・返却',
+    onTap: open,
+  ),
+);
+
+Widget _cloakArchivedMenu(BuildContext context, VoidCallback open) => Padding(
+  padding: const EdgeInsets.only(top: 8),
+  child: _MenuCard(
+    label: 'クローク管理',
+    icon: Icons.luggage,
+    description: '預かり品の一覧・履歴の閲覧と出力',
     onTap: open,
   ),
 );

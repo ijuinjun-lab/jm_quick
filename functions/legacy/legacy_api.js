@@ -15,6 +15,7 @@
 const crypto = require("node:crypto");
 const {ApiError} = require("../confirmed/api_error");
 const {isLegacyFlow} = require("../flow");
+const {listFlags} = require("../event_archive");
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const PARTICIPANT_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
@@ -180,7 +181,8 @@ function createLegacyApi({getDb, serverTimestamp, logger, now = () => Date.now()
     const result = [];
     for (const doc of events) {
       const e = doc.data();
-      const dto = eventDto(doc.id, e);
+      const dto = {...eventDto(doc.id, e), ...listFlags(e)};
+      if (dto.archived) Object.assign(dto, {archivedAt: iso(e.archive.archivedAt), archivedByEmail: e.archive.archivedByEmail || null});
       if (isLegacyEvent(e)) {
         const [participants, checkIns] = await Promise.all([
           db.collection("participants").where("eventId", "==", doc.id).get(),

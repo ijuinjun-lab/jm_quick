@@ -16,6 +16,7 @@
 
 const crypto = require("node:crypto");
 const {ApiError} = require("./api_error");
+const {listFlags} = require("../event_archive");
 const {validateVenueInfo} = require("./winner_mail_template");
 const {isValidProgramId, validateProgram} = require("../programs");
 
@@ -176,7 +177,7 @@ function createEventCreateApi({getDb, serverTimestamp, logger, now = () => Date.
       .map((p, index) => ({programId: p.programId, name: p.name, order: Number.isInteger(p.order) ? p.order : index}))
       .sort((a, b) => a.order - b.order);
     return {eventId: data.eventId, eventName: typeof event.eventName === "string" ? event.eventName : "", startAt: iso(event.startAt), endAt: iso(event.endAt),
-      venue: typeof event.venue === "string" ? event.venue : "", programs};
+      venue: typeof event.venue === "string" ? event.venue : "", programs, ...listFlags(event)};
   }
 
   return {createEvent, getSummary};

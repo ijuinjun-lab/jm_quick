@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
+import 'event_archive.dart';
 import 'import_models.dart';
 
 /// 取込のサーバー呼び出しで起きた、画面へそのまま表示できるエラー(内部情報を含まない)。
@@ -207,6 +208,7 @@ class CallableImportService implements ImportService, ImportRecoveryService {
     'grant-without-audit-row': '取込済みデータの欠落を検出したため停止しました。管理者へご連絡ください。',
     'identity-plan-too-large': '照合情報が上限を超えています。ファイルを分割して検証してください。',
     'import-state-changed': '取込状況が変更されました。再度検証してください。',
+    eventArchivedCode: eventArchivedMessage,
     'validation-required': '検証が済んでいないため取り込めません。検証からやり直してください。',
     'import-has-errors': '未解決のエラーの行があるため取り込めません。検証画面で修正するか、今回の取込から除外してください。',
     'unresolved-review-rows': '確認が必要な行が解決されていません。検証画面で許可するか、今回の取込から除外してください。',

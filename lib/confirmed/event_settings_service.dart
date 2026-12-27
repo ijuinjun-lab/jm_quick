@@ -76,7 +76,14 @@ class EventSentMail {
 }
 
 class EventSettingsView {
-  const EventSettingsView({required this.settings, required this.sentMail});
+  const EventSettingsView({
+    required this.settings,
+    required this.sentMail,
+    this.eventArchived = false,
+  });
+
+  /// アーカイブ済み(閲覧だけ)。
+  final bool eventArchived;
   final EventSettings settings;
   final EventSentMail sentMail;
 }
@@ -117,6 +124,7 @@ class CallableEventSettingsService implements EventSettingsService {
         Map<String, dynamic>.from(result['settings'] as Map? ?? const {}),
       ),
       sentMail: EventSentMail.fromJson(result['sentMail']),
+      eventArchived: result['eventArchived'] == true,
     );
   }
 

@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../services/app_check.dart';
 import 'auth_client.dart';
+import 'event_archive.dart';
 
 /// Only allowlisted codes become UI text. Server messages/details are never shown.
 class DeliveryConfirmationException implements Exception {
   const DeliveryConfirmationException(this.code);
   final String code;
   String get message => switch (code) {
+    eventArchivedCode => eventArchivedMessage,
     'preview-changed' => '設定または送信結果が変わりました。「状態を更新」で内容を再確認してください。',
     'notification-disabled' => '事務局通知が無効です。システム管理者が通知設定を有効にしてください。',
     'job-not-completed' => '対応するメールの送信処理が完了してから確認してください。',

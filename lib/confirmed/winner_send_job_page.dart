@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../widgets/common.dart';
+import 'event_archive.dart';
 import 'winner_send_service.dart';
 import 'manual_delivery_confirmation.dart';
 
@@ -162,6 +163,7 @@ class WinnerSendJobPage extends StatefulWidget {
 class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
   SendJob? job;
   List<SendItem> items = [];
+  bool archived = false; // アーカイブ済み(履歴の閲覧だけ)
   String? nextAfter;
   DeliveryState? filter;
   bool loading = true;
@@ -185,6 +187,7 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
 
   // サーバーが送信を続けていない(未引き渡し・安全のため停止)のに未送信が残っている場合の、明示的な(再)引き渡し。
   bool get _canHandOff =>
+      !archived &&
       job != null &&
       job!.trustworthy &&
       job!.state == JobState.ready &&
@@ -192,6 +195,7 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
       !job!.dispatchActive &&
       !running;
   bool get _canRetry =>
+      !archived &&
       job != null &&
       job!.trustworthy &&
       (job!.state == JobState.ready || job!.state == JobState.completed) &&
@@ -209,6 +213,7 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
       if (!mounted) return;
       setState(() {
         job = detail.job;
+        archived = detail.eventArchived;
         items = detail.items;
         nextAfter = detail.nextAfter;
         if (!silent) error = null;
@@ -376,8 +381,10 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (archived) const ArchivedNotice(),
         _summaryCard(current),
-        if (current.trustworthy &&
+        if (!archived &&
+            current.trustworthy &&
             current.state == JobState.completed &&
             widget.jobId.startsWith('winner-'))
           ManualDeliveryConfirmationButton(
@@ -461,7 +468,8 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
                   const Color(0xff1d4ed8),
                   key: const ValueKey('banner-server-running'),
                 ),
-              if (current.state == JobState.ready &&
+              if (!archived &&
+                  current.state == JobState.ready &&
                   !current.dispatchActive &&
                   current.counts.pending > 0)
                 _banner(
@@ -472,7 +480,7 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
                   const Color(0xffb54708),
                   key: const ValueKey('banner-server-halted'),
                 ),
-              if (current.state == JobState.preparing)
+              if (!archived && current.state == JobState.preparing)
                 _banner(
                   'ジョブの準備が完了していません。「準備を完了する」で、同じ取込回の続きから完了できます(メールは送信されません)。',
                   const Color(0xffb54708),
@@ -498,7 +506,9 @@ class _WinnerSendJobPageState extends State<WinnerSendJobPage> {
                     onPressed: _confirmRetry,
                     child: Text('失敗分だけ再送(${current.counts.failed}件)'),
                   ),
-                if (current.state == JobState.preparing && !running)
+                if (!archived &&
+                    current.state == JobState.preparing &&
+                    !running)
                   FilledButton(
                     onPressed: _finishPreparation,
                     child: const Text('準備を完了する'),

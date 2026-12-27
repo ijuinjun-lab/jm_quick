@@ -14,6 +14,7 @@
 
 const crypto = require("node:crypto");
 const {ApiError} = require("./api_error");
+const {isArchived, archivedError} = require("../event_archive");
 const {
   EVENT_ASSIGNMENTS_COLLECTION, ROLE_EVENT_MANAGER, ROLE_EVENT_STAFF, assignmentDocId, normalizeAssignment,
   isValidEventId, isAssignableRole, isValidUid, loadGlobalRole, getEventAccess,
@@ -259,7 +260,7 @@ function createInvitationApi({getDb, serverTimestamp, authAdmin, assignmentApi, 
     if (state !== "pending") return {status: state};
     const eventSnapshot = await db.collection("events").doc(invitation.data.eventId).get();
     const event = eventSnapshot.exists ? eventSnapshot.data() || {} : null;
-    if (!event || event.flow !== "confirmed") return {status: "invalid"};
+    if (!event || event.flow !== "confirmed" || isArchived(event)) return {status: "invalid"};
     const account = await authAdmin.findUserByEmail(invitation.data.email);
     return {
       status: "pending",
@@ -305,6 +306,7 @@ function createInvitationApi({getDb, serverTimestamp, authAdmin, assignmentApi, 
         throw new ApiError("failed-precondition", "この招待は利用できません。", {code: "invitation-inviter-inactive"});
       }
       const event = await loadConfirmedEvent(reader, eventId);
+      if (isArchived(event)) throw archivedError();
       const assignmentId = assignmentDocId(eventId, uid);
       const assignmentRef = db.collection(EVENT_ASSIGNMENTS_COLLECTION).doc(assignmentId);
       const assignmentSnapshot = await tx.get(assignmentRef);

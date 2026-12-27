@@ -118,7 +118,7 @@ const eventScopes = () => require("./event_scope").EVENT_SCOPES;
 // 権限なしと同じpermission-denied(他イベントのjobの有無を推測させない)。拒否の理由はサーバーログにだけ残す。
 function eventGuard(level, resolver) {
   const minimumRole = EVENT_LEVEL_MINIMUM_ROLE[level];
-  return async (request, {db, logger} = {}) => {
+  const guard = async (request, {db, logger} = {}) => {
     const {uid} = requireAuthenticated(request);
     if (!UID_PATTERN.test(uid)) throw denied(logger, uid, "invalid-uid-format");
     const database = db || defaultDb();
@@ -152,23 +152,49 @@ function eventGuard(level, resolver) {
     if (rank < rankOf(minimumRole)) throw denied(logger, uid, `${minimumRole}-required`);
     return {uid, role: assignment.role, systemAdmin: false, eventId: scope.eventId};
   };
+  return Object.assign(guard, {eventScope: resolver});
 }
 
 // 新方式のcallableを定義する入口は、この defineCallable(=onCall)ただ1か所。
 // 公開の入口は2種類だけ: confirmedCallable(認可つき) と confirmedPublicPassCallable(参加証の閲覧専用)。
 // どちらも「認可(guard)がハンドラより前に実行される」構造を共有する。
+//
+// アーカイブ済みイベント(event_archive.js): 対象イベントが決まるcallable(guard.eventScopeまたはarchiveScope)は、既定で拒否する。
+// 閲覧・出力だけのcallableは、index.jsで READABLE_WHEN_ARCHIVED を指定して許可する(応答に eventArchived: true を付け、画面を閲覧専用にする)。
 function defineCallable(guard, handler, options) {
-  const {db, logger, ...callableOptions} = options;
+  const {db, logger, whenArchived, archiveScope, ...callableOptions} = options;
+  const scopeResolver = guard.eventScope || archiveScope || null;
+  if (whenArchived !== undefined && (whenArchived !== "read" || !scopeResolver)) throw new Error("defineCallable: invalid whenArchived");
+  const readable = whenArchived === "read";
   return onCall({region: "asia-northeast1", timeoutSeconds: 60, ...callableOptions}, async (request) => {
+    // イベントの読み取りは認可の読み取りと並行して始める。結果を使うのは認可を通った後だけ。
+    const stateRead = scopeResolver ? loadArchiveState(db, scopeResolver, request) : null;
+    if (stateRead) stateRead.catch(() => {});
     const identity = await guard(request, {db, logger});
+    const state = stateRead ? await stateRead : null;
+    const {archivedError, runWithArchiveGuard} = require("./event_archive");
     try {
-      return await handler({identity, data: request.data, request});
+      if (state && state.archived && !readable) throw archivedError();
+      const run = () => handler({identity, data: request.data, request});
+      if (!state || !state.eventId) return await run();
+      if (!readable) return await runWithArchiveGuard(state.eventId, run);
+      const result = await run();
+      return state.archived && result !== null && typeof result === "object" && !Array.isArray(result) ? {...result, eventArchived: true} : result;
     } catch (error) {
       // ハンドラが投げた「想定内のエラー」(ApiError)だけを、そのコードでクライアントへ返す。それ以外は内部エラー扱い。
       if (error && error.isApiError === true) throw new HttpsError(error.code, error.message, error.details);
       throw error;
     }
   });
+}
+
+async function loadArchiveState(db, resolver, request) {
+  // 未ログイン・対象が不正な場合は、ここでは何も判定しない(guardとハンドラが従来どおり拒否する)
+  const database = db || defaultDb();
+  const scope = await resolver({data: request && request.data, db: database});
+  if (!scope || scope.kind !== "event") return {eventId: null, archived: false};
+  const snapshot = await database.collection("events").doc(scope.eventId).get();
+  return {eventId: scope.eventId, archived: require("./event_archive").isArchived(snapshot.exists ? snapshot.data() : null)};
 }
 
 // 新方式の管理系callableを定義する入口。
@@ -261,7 +287,7 @@ function publicCapabilityCallable(handler, options = {}) {
 const RECEPTION_KEY_DENIED_MESSAGE = "受付スタッフ用QRが無効か、有効期限が切れています。";
 
 function receptionKeyGuard(now) {
-  return async (request, {db, logger} = {}) => {
+  const guard = async (request, {db, logger} = {}) => {
     requireAppCheck(request, {logger});
     const data = request && request.data;
     const ok = data !== null && typeof data === "object" && !Array.isArray(data);
@@ -276,6 +302,7 @@ function receptionKeyGuard(now) {
       eventId: verified.eventId, expiresAt: verified.expiresAt,
     };
   };
+  return Object.assign(guard, {eventScope: eventScopes().dataEventId}); // アーカイブ済みイベントでは、有効な受付キーでも拒否する
 }
 
 function confirmedReceptionKeyCallable(handler, options = {}) {

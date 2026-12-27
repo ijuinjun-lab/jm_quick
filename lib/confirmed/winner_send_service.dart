@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
+import 'event_archive.dart';
 
 /// 送信管理の呼び出しで起きた、画面へそのまま表示できるエラー(内部情報を含まない)。
 class WinnerSendException implements Exception {
@@ -302,6 +303,7 @@ class SendBatchList {
     required this.templateReady,
     required this.templateProblems,
     required this.batches,
+    this.eventArchived = false,
   });
 
   factory SendBatchList.fromJson(Map<String, dynamic> json) {
@@ -311,6 +313,7 @@ class SendBatchList {
     return SendBatchList(
       eventId: json['eventId'] as String? ?? '',
       eventName: json['eventName'] as String? ?? '',
+      eventArchived: json['eventArchived'] == true,
       templateVersion: (template['version'] as num?)?.toInt(),
       templateReady: template['ready'] == true,
       templateProblems: template['problems'] is List
@@ -331,6 +334,9 @@ class SendBatchList {
   final bool templateReady;
   final List<String> templateProblems;
   final List<SendBatch> batches;
+
+  /// アーカイブ済み(送信の操作を出さない)。
+  final bool eventArchived;
 }
 
 class SendItem {
@@ -365,6 +371,7 @@ class SendJobDetail {
     required this.job,
     required this.items,
     required this.nextAfter,
+    this.eventArchived = false,
   });
 
   factory SendJobDetail.fromJson(Map<String, dynamic> json) => SendJobDetail(
@@ -376,8 +383,10 @@ class SendJobDetail {
               .toList()
         : const [],
     nextAfter: json['nextAfter'] as String?,
+    eventArchived: json['eventArchived'] == true,
   );
 
+  final bool eventArchived;
   final SendJob job;
   final List<SendItem> items;
   final String? nextAfter;
@@ -507,6 +516,7 @@ class CallableWinnerSendService implements WinnerSendService {
   }
 
   static const _codeMessages = {
+    eventArchivedCode: eventArchivedMessage,
     'batch-not-committed': '取込が完了(committed)していない取込回には送信できません。',
     'template-version-changed':
         '確認したテンプレートのバージョンが変更されています。画面を更新して、もう一度確認してください。',

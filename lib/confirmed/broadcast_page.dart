@@ -2,6 +2,7 @@ import 'dart:math';
 import 'broadcast_options.dart';
 import 'manual_delivery_confirmation.dart';
 import 'package:flutter/material.dart';
+import 'event_archive.dart';
 import 'mail_html_preview.dart';
 import 'test_mail_page.dart';
 
@@ -59,6 +60,8 @@ class _BroadcastPageState extends State<BroadcastPage> {
     32,
     (_) => Random.secure().nextInt(16).toRadixString(16),
   ).join();
+  /// アーカイブ済み。予約・送信の履歴だけを表示する。
+  bool get archived => settings?['eventArchived'] == true;
   Map<String, dynamic> get draft => {
     'subject': subject.text,
     'body': body.text,
@@ -140,7 +143,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
         person = ids.isEmpty ? null : ids.first as String;
       }
     });
-    await refreshTargets();
+    if (!archived) await refreshTargets();
   }
 
   /// 条件・除外を反映した宛先一覧をサーバーで確定する(送信・書込みはしない)。
@@ -662,7 +665,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                 Wrap(
                   spacing: 8,
                   children: [
-                    if ([
+                    if (!archived && [
                       'scheduled',
                       'missed',
                       'failed',
@@ -694,7 +697,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                               }),
                         child: const Text('内容・日時を変更'),
                       ),
-                    if ([
+                    if (!archived && [
                       'scheduled',
                       'missed',
                       'failed',
@@ -721,7 +724,8 @@ class _BroadcastPageState extends State<BroadcastPage> {
                               },
                         child: const Text('予約を取り消す'),
                       ),
-                    if (['scheduled', 'missed'].contains(sc['status']))
+                    if (!archived &&
+                        ['scheduled', 'missed'].contains(sc['status']))
                       TextButton(
                         onPressed: busy
                             ? null
@@ -833,12 +837,12 @@ class _BroadcastPageState extends State<BroadcastPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
+              if (archived) const ArchivedNotice() else const Text(
                 '有効な参加資格を持つ申込へ1通ずつ送信します。条件での絞り込み(実来場者のみ等)と、日時を指定した予約送信ができます。',
               ),
               if (error != null) SelectableText(error!),
               if (busy) const LinearProgressIndicator(),
-              if (preview == null || attempted) ...[
+              if (!archived && (preview == null || attempted)) ...[
                 recipientPanel(),
                 Text('メール作成', style: Theme.of(context).textTheme.titleLarge),
                 TextField(
@@ -987,7 +991,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                   ),
                 ],
               ],
-              if (preview != null) ...[
+              if (!archived && preview != null) ...[
                 Text('送信対象 ${preview!['targetCount']}申込'),
                 if (excluded.isNotEmpty)
                   Text(
@@ -1039,7 +1043,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                 const SizedBox(height: 16),
                 scheduleSection(),
               ],
-              if (attempted) ...[
+              if (!archived && attempted) ...[
                 const Text(
                   '送信開始を要求しました。通信エラー時も新しいメールを作らず、履歴を確認してください。同じ要求の再確認では重複送信しません。',
                 ),
@@ -1074,7 +1078,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                       : () => run(() => readJob(j['jobId'] as String)),
                 ),
               if (detail != null) ...[
-                if (detail!['job']['status'] == 'completed')
+                if (!archived && detail!['job']['status'] == 'completed')
                   ManualDeliveryConfirmationButton(
                     key: ValueKey(selectedJob),
                     eventId: widget.eventId,
@@ -1092,7 +1096,7 @@ class _BroadcastPageState extends State<BroadcastPage> {
                     ),
                     subtitle: Text(i['lastErrorCode'] as String? ?? ''),
                   ),
-                if (selectedJob!.startsWith('broadcast-')) ...[
+                if (!archived && selectedJob!.startsWith('broadcast-')) ...[
                   TextButton(
                     onPressed: busy
                         ? null

@@ -2,11 +2,12 @@ const {HttpsError} = require("firebase-functions/v2/https");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {defineSecret, defineString} = require("firebase-functions/params");
 const {initializeApp} = require("firebase-admin/app");
-const {getFirestore, FieldValue} = require("firebase-admin/firestore");
+const {getFirestore: getRawFirestore, FieldValue} = require("firebase-admin/firestore");
 const {createHash, randomBytes} = require("crypto");
 const {isLegacyFlow, legacyConfirmationDue} = require("./flow");
 const {confirmedCallable, confirmedEventCallable, confirmedPublicPassCallable, publicCapabilityCallable, confirmedReceptionKeyCallable} = require("./auth");
 const {EVENT_SCOPES} = require("./event_scope");
+const {READABLE_WHEN_ARCHIVED, guardedFirestore, isArchivedError, runWithArchiveGuard} = require("./event_archive");
 const {createLegacyApi} = require("./legacy/legacy_api");
 const {createRateLimiter, clientIpOf} = require("./rate_limit");
 const {RATE_LIMIT_POLICIES, RATE_LIMIT_RETENTION_MS, WALK_IN_EVENT_LIMIT} = require("./public_limits");
@@ -26,6 +27,8 @@ const {generateQrPng} = require("./qr_png");
 const {createMailApiTransport} = require("./mail_transport");
 
 initializeApp();
+// 変更系callableの処理中は、transactionの中でも「アーカイブ済みでないこと」を確認するdbを返す(event_archive.js)。
+const getFirestore = guardedFirestore(getRawFirestore);
 
 const mailApiKey = defineSecret("MAIL_API_KEY");
 // 公開callableのrate limit用のHMAC鍵(接続元IP・対象の識別子をHMAC化するため。生値は保存しない)。MAIL_API_KEYとは別のSecret。
@@ -893,7 +896,7 @@ function limitedByInvitationToken(limits, handler) {
 exports.assignEventRole = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, assignmentApi.assign, {timeoutSeconds: 30});
 exports.removeEventRole = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, assignmentApi.remove, {timeoutSeconds: 30});
 // 有効な任命に加えて、招待中(未登録の人への招待)の一覧も返す。
-exports.listEventAssignments = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, invitationApi.listAssignmentsWithInvitations, {timeoutSeconds: 30});
+exports.listEventAssignments = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, invitationApi.listAssignmentsWithInvitations, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.listMyEvents = confirmedCallable("authenticated", assignmentApi.listMyEvents, {timeoutSeconds: 30});
 // 招待: 未登録なら招待メール、登録済みなら即任命(assignEventRoleと同じ確認)。取消は招待中のものだけ。
 exports.inviteEventRole = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, invitationApi.invite, {secrets: [mailApiKey], timeoutSeconds: 60});
@@ -907,7 +910,7 @@ exports.acceptEventInvitation = confirmedCallable("authenticated", invitationApi
 const importApi = createImportApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp()});
 const {createImportRecoveryApi} = require("./confirmed/import_recovery");
 const importRecoveryApi = createImportRecoveryApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp()});
-exports.getConfirmedImportRecovery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, importRecoveryApi.list);
+exports.getConfirmedImportRecovery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, importRecoveryApi.list, READABLE_WHEN_ARCHIVED);
 exports.abandonConfirmedImport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, importRecoveryApi.abandon);
 exports.validateConfirmedImport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, importApi.validate);
 exports.previewConfirmedImport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, importApi.preview);
@@ -923,19 +926,26 @@ const serverTimestamp = () => FieldValue.serverTimestamp();
 // 新方式イベントの作成(Phase 1B: systemAdminのみ=accessRolesの有効なadmin)。Phase 11A。flowはサーバーが"confirmed"に固定し、メールは一切動かさない(reminderEnabled=false、テンプレート・ジョブなし)。
 // 作成後の取込・当選メール設定・リマインド設定は、イベント単位の認可つきcallableを使う。legacyのcreateLegacyEventとは別(意味を拡張しない)。
 const eventCreateApi = createEventCreateApi({getDb: getFirestore, serverTimestamp});
+// イベントのアーカイブ・復元・テストイベントの区分(システム管理者のみ)。データの移動・削除はしない。
+const {createEventArchiveApi} = require("./confirmed/event_archive_api");
+const eventArchiveApi = createEventArchiveApi({getDb: getFirestore, serverTimestamp});
+exports.getConfirmedEventArchiveStatus = confirmedCallable("systemAdmin", eventArchiveApi.getStatus, {timeoutSeconds: 30});
+exports.archiveConfirmedEvent = confirmedCallable("systemAdmin", eventArchiveApi.archive, {timeoutSeconds: 60});
+exports.restoreConfirmedEvent = confirmedCallable("systemAdmin", eventArchiveApi.restore, {timeoutSeconds: 30});
+exports.setConfirmedEventCategory = confirmedCallable("systemAdmin", eventArchiveApi.setCategory, {timeoutSeconds: 30});
 exports.createConfirmedEvent = confirmedCallable("systemAdmin", eventCreateApi.createEvent, {timeoutSeconds: 30});
 // 新方式イベントの基本情報とprogramの読み取り(Phase 1B: 対象イベントのevent_manager以上。CSV取込画面の「どのイベントへ取り込むか」の表示用。Phase 11B)
-exports.getConfirmedEventSummary = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, eventCreateApi.getSummary, {timeoutSeconds: 30});
+exports.getConfirmedEventSummary = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, eventCreateApi.getSummary, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 // イベント設定(基本情報の確認・修正)。対象イベントのevent_manager以上(システム管理者・そのイベントのイベント管理者)。
 // 編集できるのはイベント名・開始/終了日時・会場名・住所・アクセスだけ。読み込んだ時点の値と照合して同時更新の上書きを防ぎ、変更履歴を追記する。
 // 受付スタッフ・受付キー(アカウント不要)・参加者からは呼べない。メールの再送・変更通知はしない。
 const eventSettingsApi = createEventSettingsApi({getDb: getFirestore, serverTimestamp});
-exports.getConfirmedEventSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, eventSettingsApi.getSettings, {timeoutSeconds: 30});
+exports.getConfirmedEventSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, eventSettingsApi.getSettings, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.updateConfirmedEventSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, eventSettingsApi.updateSettings, {timeoutSeconds: 30});
 // イベント終了後の最終実績(参加者全員の申込内容・HEBEL属性・programごとの予定と受付結果)の読み取り。対象イベントのevent_manager以上。
 // 読み取りのみ(書込み・ファイル保存・公開URLなし)。Excelはブラウザ上で作る。受付スタッフ・受付キー(アカウント不要)からは呼べない。
 const attendanceReportApi = createAttendanceReportApi({getDb: getFirestore});
-exports.getConfirmedAttendanceReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, attendanceReportApi.getReport, {timeoutSeconds: 120});
+exports.getConfirmedAttendanceReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, attendanceReportApi.getReport, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 120});
 const winnerMailApi = createWinnerMailApi({
   getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(),
 });
@@ -944,8 +954,8 @@ const testMailApi = createTestMailApi({
   getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(),
   getTransport: () => createMailApiTransport({endpoint: mailApiUrl.value(), apiKey: mailApiKey.value()}),
 });
-exports.getConfirmedTestMailSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testMailApi.settings, {enforceAppCheck: true, timeoutSeconds: 60});
-exports.updateConfirmedTestMailPolicy = confirmedCallable("systemAdmin", testMailApi.setPolicy, {enforceAppCheck: true});
+exports.getConfirmedTestMailSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testMailApi.settings, {...READABLE_WHEN_ARCHIVED, enforceAppCheck: true, timeoutSeconds: 60});
+exports.updateConfirmedTestMailPolicy = confirmedCallable("systemAdmin", testMailApi.setPolicy, {enforceAppCheck: true, archiveScope: EVENT_SCOPES.dataEventId});
 exports.previewConfirmedTestMail = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testMailApi.preview, {enforceAppCheck: true, timeoutSeconds: 60});
 exports.sendConfirmedTestMail = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testMailApi.send, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 120});
 // Independent completion notices. No participant worker awaits this trigger.
@@ -955,22 +965,29 @@ const deliveryConfirmationApi = createDeliveryConfirmationApi({
   getDb: getFirestore, serverTimestamp, generateQrPng,
   getTransport: () => createMailApiTransport({endpoint: mailApiUrl.value(), apiKey: mailApiKey.value()}),
 });
-exports.getDeliveryConfirmationSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.settings, {enforceAppCheck: true});
-exports.updateDeliveryConfirmationPolicy = confirmedCallable("systemAdmin", deliveryConfirmationApi.setPolicy, {enforceAppCheck: true});
-exports.getDeliveryConfirmationReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.getReport, {enforceAppCheck: true});
+exports.getDeliveryConfirmationSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.settings, {...READABLE_WHEN_ARCHIVED, enforceAppCheck: true});
+exports.updateDeliveryConfirmationPolicy = confirmedCallable("systemAdmin", deliveryConfirmationApi.setPolicy, {enforceAppCheck: true, archiveScope: EVENT_SCOPES.dataEventId});
+exports.getDeliveryConfirmationReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.getReport, {...READABLE_WHEN_ARCHIVED, enforceAppCheck: true});
 exports.previewManualDeliveryConfirmation = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.previewManual, {enforceAppCheck: true, timeoutSeconds: 120});
 exports.sendManualDeliveryConfirmation = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.sendManual, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 540});
 exports.retryDeliveryConfirmation = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.retry, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 120});
 exports.resumeDeliveryConfirmation = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, deliveryConfirmationApi.resume, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 540});
 exports.notifyDeliveryConfirmationCompleted = onDocumentUpdated({document: "sendJobs/{jobId}", region: "asia-northeast1", secrets: [mailApiKey], timeoutSeconds: 540, maxInstances: 2, retry: true}, async event => {
   if (!event.data) return;
-  await deliveryConfirmationApi.onCompleted({jobId: event.params.jobId, before: event.data.before.data(), after: event.data.after.data()});
+  const after = event.data.after.data();
+  const run = () => deliveryConfirmationApi.onCompleted({jobId: event.params.jobId, before: event.data.before.data(), after});
+  if (!after || typeof after.eventId !== "string" || !after.eventId) return void await run();
+  try {
+    await runWithArchiveGuard(after.eventId, run);
+  } catch (error) {
+    if (!isArchivedError(error)) throw error; // アーカイブ済みイベントの配信確認メールは送らない(再試行もしない)
+  }
 });
 const winnerSendApi = createWinnerSendApi({
   getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(),
   getTransport: () => createMailApiTransport({endpoint: mailApiUrl.value(), apiKey: mailApiKey.value()}),
 });
-exports.getConfirmedWinnerMailSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerMailApi.getSettings);
+exports.getConfirmedWinnerMailSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerMailApi.getSettings, READABLE_WHEN_ARCHIVED);
 exports.updateConfirmedWinnerMailTemplate = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerMailApi.updateTemplate);
 exports.previewConfirmedWinnerMail = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerMailApi.preview, {timeoutSeconds: 60});
 exports.createConfirmedWinnerMailJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerSendApi.createJob, {timeoutSeconds: 300});
@@ -985,7 +1002,7 @@ const {createBroadcastApi} = require("./confirmed/broadcast_api");
 // 改修G: 送信元(認証済みFromの一覧・指定の検証)のため、設定・プレビュー・開始・対象者確認はmail-apiへ問い合わせる(secretsが必要)。
 const broadcastApi = createBroadcastApi({getDb: getFirestore, serverTimestamp, generateQrPng, getAppBaseUrl: () => appBaseUrl.value(), winnerSendApi,
   getTransport: () => createMailApiTransport({endpoint: mailApiUrl.value(), apiKey: mailApiKey.value()})});
-exports.getConfirmedBroadcastSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.settings, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
+exports.getConfirmedBroadcastSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.settings, {...READABLE_WHEN_ARCHIVED, enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
 exports.saveConfirmedBroadcastDraft = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.saveDraft, {enforceAppCheck: true, timeoutSeconds: 60});
 exports.previewConfirmedBroadcastMail =confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.preview, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
 exports.startConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.start, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
@@ -994,12 +1011,12 @@ exports.listConfirmedBroadcastTargets = confirmedEventCallable("eventManager", E
 // 改修H: 予約送信。期限の来た予約は、下の毎分の送信処理(sweepConfirmedMailDelivery)が開始する(新しいインフラは使わない)。
 const {createBroadcastScheduleApi} = require("./confirmed/broadcast_schedule_api");
 const broadcastScheduleApi = createBroadcastScheduleApi({getDb: getFirestore, serverTimestamp, broadcastApi});
-exports.listConfirmedBroadcastSchedules = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.list, {enforceAppCheck: true, timeoutSeconds: 60});
+exports.listConfirmedBroadcastSchedules = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.list, {...READABLE_WHEN_ARCHIVED, enforceAppCheck: true, timeoutSeconds: 60});
 exports.createConfirmedBroadcastSchedule = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.create, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
 exports.updateConfirmedBroadcastSchedule = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.update, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
 exports.cancelConfirmedBroadcastSchedule = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.cancel, {enforceAppCheck: true, timeoutSeconds: 60});
 exports.sendConfirmedBroadcastScheduleNow = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastScheduleApi.sendNow, {enforceAppCheck: true, secrets: [mailApiKey], timeoutSeconds: 300});
-exports.getConfirmedBroadcastJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.getJob, {enforceAppCheck: true, timeoutSeconds: 300});
+exports.getConfirmedBroadcastJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.getJob, {...READABLE_WHEN_ARCHIVED, enforceAppCheck: true, timeoutSeconds: 300});
 exports.resumeConfirmedBroadcastDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.resume, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.retryFailedConfirmedBroadcastMails = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.retry, {enforceAppCheck: true, timeoutSeconds: 300});
 exports.getConfirmedBroadcastRecovery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, broadcastApi.recovery, {enforceAppCheck: true, timeoutSeconds: 300});
@@ -1011,11 +1028,11 @@ const {createReminderRecoveryApi} = require("./confirmed/reminder_recovery");
 const reminderRecoveryApi = createReminderRecoveryApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp(), generateQrPng, getAppBaseUrl: () => appBaseUrl.value()});
 exports.getConfirmedReminderRecovery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderRecoveryApi.preview, {timeoutSeconds: 120});
 exports.confirmConfirmedReminderRecovery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderRecoveryApi.confirm, {timeoutSeconds: 120});
-exports.getConfirmedReminderSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.getSettings, {timeoutSeconds: 120});
+exports.getConfirmedReminderSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.getSettings, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 120});
 exports.updateConfirmedReminderSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.updateSettings, {timeoutSeconds: 60});
 exports.previewConfirmedReminderMail = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.preview, {timeoutSeconds: 60});
 exports.startConfirmedReminderDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.startDelivery, {timeoutSeconds: 300});
-exports.getConfirmedReminderJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.getJob, {timeoutSeconds: 60});
+exports.getConfirmedReminderJob = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.getJob, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 60});
 exports.retryFailedConfirmedReminderMails = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, reminderApi.retryFailed, {timeoutSeconds: 120});
 // 内部の定期実行(ブラウザ・callableからは起動できない)。旧mailJobsのSchedulerとは別のconfirmed専用。mail-apiのSecretは従来の注入方式のまま。
 // 1) 前日リマインドの送信時刻に達したイベントのジョブを作成して引き渡す(同じイベントのジョブは1つ) 2) 引き渡されたジョブの配送を進める。
@@ -1041,8 +1058,8 @@ exports.sweepConfirmedMailDelivery = onSchedule(
   },
 );
 // 送信管理画面用の読み取り専用API(Phase 1B: 対象イベントのevent_manager以上。getConfirmedWinnerMailJobはsendJobsのeventIdで認可)。Flutterはsendjobs/items/mailDeliveriesをFirestoreから直接読まず、必ずこれ経由で状態を取得する。
-exports.listConfirmedWinnerMailBatches = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerSendApi.listBatches, {timeoutSeconds: 120});
-exports.getConfirmedWinnerMailJob = confirmedEventCallable("eventManager", EVENT_SCOPES.sendJobEventId, winnerSendApi.getJob, {timeoutSeconds: 60});
+exports.listConfirmedWinnerMailBatches = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, winnerSendApi.listBatches, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 120});
+exports.getConfirmedWinnerMailJob = confirmedEventCallable("eventManager", EVENT_SCOPES.sendJobEventId, winnerSendApi.getJob, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 60});
 
 // Web参加証とprogram別受付(confirmed)。
 // - getConfirmedParticipantPass: 参加者本人がログインなしで自分の参加証を閲覧(読み取り専用)。participantId+publicIdの組だけで閲覧でき、
@@ -1061,24 +1078,24 @@ exports.cancelConfirmedProgramCheckIn = confirmedEventCallable("eventStaff", EVE
 // QRなしの直接受付(改修C)は、cardのparticipantId・publicIdで既存の受付API(上の4本)を呼ぶ(二重受付防止・履歴は共通)。
 const {createParticipantSearchApi} = require("./confirmed/participant_search_api");
 const participantSearchApi = createParticipantSearchApi({getDb: getFirestore, getAppBaseUrl: () => appBaseUrl.value(), generateQrPng, passApi});
-exports.searchConfirmedParticipants = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.search, {timeoutSeconds: 30});
-exports.getConfirmedParticipantCard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.card, {timeoutSeconds: 30});
+exports.searchConfirmedParticipants = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.search, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
+exports.getConfirmedParticipantCard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, participantSearchApi.card, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 // 社内テスト参加者の指定(改修E・F・G。名簿・実績報告書・モニター・一斉メールの対象から除く目印)。イベント管理者以上。
 const {createTestParticipantsApi} = require("./confirmed/test_participants_api");
 const testParticipantsApi = createTestParticipantsApi({getDb: getFirestore, serverTimestamp});
-exports.getConfirmedTestParticipants = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testParticipantsApi.list, {timeoutSeconds: 30});
+exports.getConfirmedTestParticipants = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testParticipantsApi.list, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.setConfirmedTestParticipant = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, testParticipantsApi.set, {timeoutSeconds: 30});
 // 主催者向けリアルタイムモニター(改修E)。閲覧URLの発行・期限変更・無効化・公開終了と、主催者向け実績(集計のみ)はイベント管理者以上。
 // 閲覧(getConfirmedMonitorSummary)はログイン不要の公開入口: App Check必須・閲覧URLのtoken必須・接続元IPとtoken単位のrate limit。
 // 返すのは集計値だけ(個人情報なし)。公開終了・無効化・期限切れでは集計のための読み取りをしない。
 const {createMonitorApi} = require("./confirmed/monitor_api");
 const monitorApi = createMonitorApi({getDb: getFirestore, serverTimestamp});
-exports.getConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.getStatus, {timeoutSeconds: 30});
+exports.getConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.getStatus, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.issueConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.issue, {timeoutSeconds: 30});
 exports.updateConfirmedMonitorLinkExpiry = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.updateExpiry, {timeoutSeconds: 30});
 exports.revokeConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.revoke, {timeoutSeconds: 30});
 exports.endConfirmedMonitorLink = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.end, {timeoutSeconds: 30});
-exports.getConfirmedMonitorReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.report, {timeoutSeconds: 60});
+exports.getConfirmedMonitorReport = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, monitorApi.report, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 60});
 const MONITOR_LIMITS = {ip: RATE_LIMIT_POLICIES.monitorIp, target: RATE_LIMIT_POLICIES.monitorTarget};
 function limitedByMonitorToken(limits, handler) {
   return async (context) => {
@@ -1093,7 +1110,7 @@ exports.getConfirmedMonitorSummary = publicCapabilityCallable(limitedByMonitorTo
 // Qualification changes use the existing event-manager authorization boundary.
 const {createQualificationChangeApi} = require("./confirmed/qualification_change_api");
 const qualificationChangeApi = createQualificationChangeApi({getDb: getFirestore, serverTimestamp});
-exports.getConfirmedQualificationChange = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, qualificationChangeApi.get);
+exports.getConfirmedQualificationChange = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, qualificationChangeApi.get, READABLE_WHEN_ARCHIVED);
 exports.changeConfirmedQualification = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, qualificationChangeApi.change);
 exports.reviewConfirmedQualificationDelivery = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, qualificationChangeApi.reviewDelivery);
 const {createQualificationNoticeApi} = require("./confirmed/qualification_notice_api");
@@ -1124,7 +1141,7 @@ exports.createLegacyEvent = confirmedCallable("admin", legacyApi.createEvent, {t
 exports.updateLegacyEventSettings = confirmedCallable("admin", legacyApi.updateEventSettings, {timeoutSeconds: 30});
 exports.createLegacyParticipant = confirmedCallable("admin", legacyApi.createParticipant, {timeoutSeconds: 30});
 // 受付QRの入口の振り分け(Phase 1B: 従来のstaff/admin、または対象イベントのstaff以上。legacyの受付入口は従来どおり)。返すのは kind("legacy"/"confirmed")のみ。未認証ではイベントを問い合わせられない。
-exports.getEventKind = confirmedEventCallable("eventStaffOrLegacyStaff", EVENT_SCOPES.dataEventId, legacyApi.getEventKind, {timeoutSeconds: 30});
+exports.getEventKind = confirmedEventCallable("eventStaffOrLegacyStaff", EVENT_SCOPES.dataEventId, legacyApi.getEventKind, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.getLegacyReceptionView = confirmedCallable("staffOrAdmin", legacyApi.getReceptionView, {timeoutSeconds: 30});
 exports.checkInLegacyParticipant = confirmedCallable("staffOrAdmin", legacyApi.checkInParticipant, {timeoutSeconds: 30});
 exports.updateLegacyAttendedCount = confirmedCallable("staffOrAdmin", legacyApi.updateAttendedCount, {timeoutSeconds: 30});
@@ -1142,13 +1159,13 @@ exports.registerConfirmedWalkIn = confirmedEventCallable("eventStaff", EVENT_SCO
 // 設定・番号札の発行・半券紛失の返却・取消・訂正・紙台帳入力・履歴はイベント管理者以上。受付キー(アカウントなし)には公開しない。
 const {createCloakApi} = require("./confirmed/cloak_api");
 const cloakApi = createCloakApi({getDb: getFirestore, serverTimestamp: () => FieldValue.serverTimestamp(), getAppBaseUrl: () => appBaseUrl.value()});
-exports.getConfirmedCloakSettings = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.getSettings, {timeoutSeconds: 30});
+exports.getConfirmedCloakSettings = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.getSettings, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.updateConfirmedCloakSettings = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.updateSettings, {timeoutSeconds: 30});
 exports.issueConfirmedCloakTags = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.issueTags, {timeoutSeconds: 30});
 exports.getConfirmedCloakTags = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.getTags, {timeoutSeconds: 30});
-exports.lookupConfirmedCloak = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.lookup, {timeoutSeconds: 30});
-exports.getConfirmedCloakBoard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.board, {timeoutSeconds: 30});
+exports.lookupConfirmedCloak = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.lookup, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
+exports.getConfirmedCloakBoard = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.board, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 30});
 exports.depositConfirmedCloakItems = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.deposit, {timeoutSeconds: 30});
 exports.returnConfirmedCloakItem = confirmedEventCallable("eventStaff", EVENT_SCOPES.dataEventId, cloakApi.returnItem, {timeoutSeconds: 30});
 exports.manageConfirmedCloakItem = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.manage, {timeoutSeconds: 30});
-exports.getConfirmedCloakHistory = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.history, {timeoutSeconds: 60});
+exports.getConfirmedCloakHistory = confirmedEventCallable("eventManager", EVENT_SCOPES.dataEventId, cloakApi.history, {...READABLE_WHEN_ARCHIVED, timeoutSeconds: 60});

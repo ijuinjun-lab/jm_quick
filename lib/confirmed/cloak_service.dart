@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
 import 'cloak_tag.dart';
+import 'event_archive.dart';
 import 'participant_search_service.dart';
 import 'reception_service.dart'
     show CallableReceptionService, receptionRequestTimeout;
@@ -107,7 +108,8 @@ class CloakSettings {
       cancelledCount = _int(j['cancelledCount']),
       activity = _int(j['activity']),
       tagRanges = _list(j['tagRanges'], _range),
-      canManage = j['canManage'] == true;
+      canManage = j['canManage'] == true,
+      eventArchived = j['eventArchived'] == true;
 
   final String eventName;
   final bool enabled;
@@ -123,6 +125,9 @@ class CloakSettings {
   final int activity;
   final List<CloakTagRange> tagRanges;
   final bool canManage;
+
+  /// アーカイブ済み(保管状況・履歴の閲覧と出力だけ)。
+  final bool eventArchived;
 
   bool get full => capacity != null && storedCount >= capacity!;
   String programName(String? id) {
@@ -578,10 +583,14 @@ class CloakOperations {
   Future<CloakResult> resend() {
     final p = pending;
     if (p == null) throw const CloakException('確認が必要な操作はありません。');
-    return _send(p.name, p.data);
+    return _send(p.name, p.data, resending: true);
   }
 
-  Future<CloakResult> _send(String name, Map<String, dynamic> data) async {
+  Future<CloakResult> _send(
+    String name,
+    Map<String, dynamic> data, {
+    bool resending = false,
+  }) async {
     try {
       final r = await service.call(name, data);
       clearWalkIn(_key);
@@ -591,7 +600,16 @@ class CloakOperations {
         capacity: _int(r['capacity']),
       );
     } on CloakException catch (e) {
-      if (!e.uncertain) clearWalkIn(_key);
+      // アーカイブ済みによる拒否では、再送した操作が前に登録できていたかどうかは分からない
+      final unknown = e.uncertain || (resending && e.code == eventArchivedCode);
+      if (!unknown) clearWalkIn(_key);
+      if (unknown && !e.uncertain) {
+        throw CloakException(
+          '${e.message}\n登録できていたかは「現在の保管状況」で確認してください。',
+          code: e.code,
+          uncertain: true,
+        );
+      }
       rethrow;
     }
   }

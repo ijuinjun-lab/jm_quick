@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
+import 'event_archive.dart';
 
 /// 一覧・選択に必要な最小情報だけ(programs等はここでは持たない。選択後にgetConfirmedEventSummary等で取得する)。
 class ConfirmedEventListItem {
@@ -20,6 +21,10 @@ class ConfirmedEventListItem {
     required this.eventName,
     required this.startAt,
     required this.venue,
+    this.archived = false,
+    this.isTestEvent = false,
+    this.archivedAt,
+    this.archivedByEmail,
   });
 
   factory ConfirmedEventListItem.fromJson(Map<String, dynamic> json) =>
@@ -28,12 +33,24 @@ class ConfirmedEventListItem {
         eventName: json['eventName'] as String? ?? '',
         startAt: DateTime.tryParse(json['startAt'] as String? ?? '')?.toLocal(),
         venue: json['venue'] as String? ?? '',
+        archived: json['archived'] == true,
+        isTestEvent: json['isTestEvent'] == true,
+        archivedAt: DateTime.tryParse(json['archivedAt'] as String? ?? ''),
+        archivedByEmail: json['archivedByEmail'] as String?,
       );
 
   final String eventId;
   final String eventName;
   final DateTime? startAt;
   final String venue;
+
+  /// サーバーが返す明示の値だけで区分する(名前・開催日では判断しない)。
+  final bool archived;
+  final bool isTestEvent;
+  final DateTime? archivedAt;
+  final String? archivedByEmail;
+  EventCategory get category =>
+      EventCategory.of(archived: archived, isTest: isTestEvent);
 }
 
 /// イベント一覧の取得で起きた、画面へそのまま表示できるエラー(内部情報を含まない)。

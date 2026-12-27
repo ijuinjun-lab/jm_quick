@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
+import 'event_archive.dart';
 
 /// 受付の通信1回あたりの待ち時間の上限。これを超えたら「結果不明」として扱い、最新状態の確認へ進む。
 const receptionRequestTimeout = Duration(seconds: 20);
@@ -339,6 +340,9 @@ class CallableReceptionService
       case 'UNAUTHENTICATED':
         return const ReceptionException('ログインが必要です。');
       case 'FAILED_PRECONDITION':
+        if (code == eventArchivedCode) {
+          return ReceptionException(eventArchivedMessage, code: code);
+        }
         if (code == 'attendance-not-checked-in') {
           // 未受付のprogramは訂正できない(受付済みにはならない)。画面の状態が古い可能性がある。
           return ReceptionException(

@@ -22,6 +22,7 @@
 
 const {ApiError} = require("./api_error");
 const {isConfirmedFlow} = require("../flow");
+const {isArchived} = require("../event_archive");
 const {JOB} = require("./send_jobs");
 
 const DELIVERY_LIMITS = Object.freeze({
@@ -40,6 +41,7 @@ const HALT = Object.freeze({
   CONSERVATION: "conservation-violated",
   NO_PROGRESS: "no-progress",
   RUN_LIMIT: "run-limit",
+  EVENT_ARCHIVED: "event-archived",
 });
 
 const toMillis = (value) => (value && typeof value.toMillis === "function" ? value.toMillis() : value instanceof Date ? value.getTime() : Number(value) || 0);
@@ -139,6 +141,7 @@ function createDeliveryWorker({engine, serverTimestamp, now = () => Date.now(), 
     try {
       const event = (await db.collection("events").doc(lease.eventId).get());
       if (!event.exists || !isConfirmedFlow(event.data())) throw Object.assign(new Error("halt"), {haltReason: HALT.EVENT_NOT_CONFIRMED});
+      if (isArchived(event.data())) throw Object.assign(new Error("halt"), {haltReason: HALT.EVENT_ARCHIVED}); // 最終防御。通常は送信中のアーカイブを拒否する
       if (lease.status !== JOB.READY) throw Object.assign(new Error("halt"), {haltReason: HALT.JOB_NOT_READY});
       let transport;
       try {

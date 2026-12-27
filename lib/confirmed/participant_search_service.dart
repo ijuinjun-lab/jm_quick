@@ -96,7 +96,11 @@ class SearchResult {
     required this.total,
     required this.hits,
     required this.truncated,
+    this.eventArchived = false,
   });
+
+  /// アーカイブ済み(閲覧だけ)。
+  final bool eventArchived;
   final int total;
   final List<SearchHit> hits;
   final bool truncated;
@@ -114,6 +118,7 @@ class ParticipantCard {
     required this.qrPayload,
     required this.qrPng,
     this.isTestParticipant = false,
+    this.eventArchived = false,
   });
 
   factory ParticipantCard.fromJson(Map<String, dynamic> json) =>
@@ -127,6 +132,7 @@ class ParticipantCard {
         qrPayload: json['qrPayload'] as String? ?? '',
         qrPng: base64Decode(json['qrPngBase64'] as String? ?? ''),
         isTestParticipant: json['isTestParticipant'] == true,
+        eventArchived: json['eventArchived'] == true,
       );
 
   final String participantId;
@@ -140,6 +146,9 @@ class ParticipantCard {
   final String qrPayload;
   final Uint8List qrPng;
   final bool isTestParticipant;
+
+  /// アーカイブ済み(受付・変更の操作を出さない)。
+  final bool eventArchived;
 }
 
 abstract class ParticipantSearchService {
@@ -182,6 +191,7 @@ class CallableParticipantSearchService implements ParticipantSearchService {
     return SearchResult(
       total: (result['total'] as num?)?.toInt() ?? 0,
       truncated: result['truncated'] == true,
+      eventArchived: result['eventArchived'] == true,
       hits: hits is List
           ? hits
                 .whereType<Map>()

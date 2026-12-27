@@ -15,6 +15,7 @@
 //   解除はactive=false(物理削除しない)。再任命は同じドキュメントをactive=trueへ戻す。
 
 const {ApiError} = require("./api_error");
+const {listFlags} = require("../event_archive");
 const {
   EVENT_ASSIGNMENTS_COLLECTION, ROLE_EVENT_MANAGER, ROLE_EVENT_STAFF, assignmentDocId, normalizeAssignment,
   isValidEventId, isAssignableRole, loadGlobalRole, getAccessSummary,
@@ -181,6 +182,7 @@ function createAssignmentApi({getDb, serverTimestamp, findUserByEmail, logger}) 
     startAt: iso(event.startAt),
     venue: typeof event.venue === "string" ? event.venue : "",
     role,
+    ...listFlags(event),
   });
   const byStartThenId = (a, b) => (String(a.startAt) < String(b.startAt) ? -1 : String(a.startAt) > String(b.startAt) ? 1 : (a.eventId < b.eventId ? -1 : 1));
 

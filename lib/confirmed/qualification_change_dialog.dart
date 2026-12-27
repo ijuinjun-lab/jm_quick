@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'event_archive.dart';
 import 'winner_send_service.dart';
 import 'qualification_change_service.dart';
 
@@ -550,10 +551,12 @@ class _QualificationChangeDialogState extends State<QualificationChangeDialog> {
   @override
   Widget build(BuildContext context) {
     final frozen = busy || pendingRequest != null;
+    // アーカイブ済みのイベントでは、現在の資格と変更・配送の履歴だけを表示する
+    final archived = data?['eventArchived'] == true;
     return PopScope(
       canPop: !busy,
       child: AlertDialog(
-        title: const Text('参加資格の変更・取消'),
+        title: Text(archived ? '参加資格と変更履歴' : '参加資格の変更・取消'),
         content: SizedBox(
           width: 520,
           child: SingleChildScrollView(
@@ -561,7 +564,12 @@ class _QualificationChangeDialogState extends State<QualificationChangeDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (data != null) ...[
+                if (archived) ...[
+                  const ArchivedNotice(),
+                  Text('${data!['name']} / ${data!['email']}'),
+                  Text('申込ID：${data!['sourceReference'] ?? 'なし'}'),
+                  Text('参加資格\n${active.isEmpty ? '有効な参加資格なし' : describe(active)}'),
+                ] else if (data != null) ...[
                   Text('${data!['name']} / ${data!['email']}'),
                   Text('申込ID：${data!['sourceReference'] ?? 'なし'}'),
                   const Text('現在の有効資格'),
@@ -737,7 +745,8 @@ class _QualificationChangeDialogState extends State<QualificationChangeDialog> {
                       Text(
                         '変更前\n${describe(h['before'] as List)}\n変更後\n${describe(h['after'] as List)}',
                       ),
-                      if (widget.service is QualificationNoticeService)
+                      if (!archived &&
+                          widget.service is QualificationNoticeService)
                         TextButton(
                           onPressed: busy ? null : () => notify(h),
                           child: const Text('変更通知を確認・手動送信'),
@@ -752,7 +761,8 @@ class _QualificationChangeDialogState extends State<QualificationChangeDialog> {
                       '${delivery['to'] ?? ''} ${delivery['startedAt'] ?? ''}（試行${delivery['attemptCount'] ?? 1}回）\n${delivery['kind']} / ${delivery['id']}${delivery['reviewed'] == true ? '（確認済み・再送禁止）' : ''}',
                     ),
                     trailing:
-                        delivery['recoverable'] == true &&
+                        !archived &&
+                            delivery['recoverable'] == true &&
                             delivery['reviewed'] != true &&
                             widget.service is QualificationNoticeService
                         ? TextButton(
@@ -774,7 +784,7 @@ class _QualificationChangeDialogState extends State<QualificationChangeDialog> {
             child: const Text('閉じる'),
           ),
           TextButton(onPressed: busy ? null : load, child: const Text('再取得')),
-          FilledButton(
+          if (!archived) FilledButton(
             onPressed:
                 busy ||
                     (source == null && pendingRequest == null) ||

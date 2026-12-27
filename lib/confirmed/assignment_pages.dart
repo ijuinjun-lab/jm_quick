@@ -12,6 +12,7 @@ import 'access_service.dart';
 import 'assignment_service.dart';
 import 'auth_client.dart';
 import 'auth_gate.dart';
+import 'event_archive.dart';
 
 const Color _mutedText = Color(0xff5c6670);
 
@@ -97,7 +98,7 @@ class _ManagerSettingsPageState extends State<ManagerSettingsPage> {
                 ),
               );
             }
-            return MyEventList(
+            return CategorizedMyEventList(
               events: list,
               showRole: false,
               onTap: (event) => Navigator.of(context).push(
@@ -116,6 +117,56 @@ class _ManagerSettingsPageState extends State<ManagerSettingsPage> {
       ],
     ),
   );
+}
+
+/// [MyEventList]を、通常イベント・アーカイブ・テストイベントに分けて表示する(最初は通常イベント)。
+/// 通常イベントしかないときは、これまでどおり切り替えを出さない。
+class CategorizedMyEventList extends StatefulWidget {
+  const CategorizedMyEventList({
+    super.key,
+    required this.events,
+    required this.onTap,
+    this.showRole = true,
+  });
+  final List<MyEvent> events;
+  final void Function(MyEvent event) onTap;
+  final bool showRole;
+  @override
+  State<CategorizedMyEventList> createState() => _CategorizedMyEventListState();
+}
+
+class _CategorizedMyEventListState extends State<CategorizedMyEventList> {
+  EventCategory _category = EventCategory.normal;
+
+  @override
+  Widget build(BuildContext context) {
+    final divided = widget.events.any((e) => e.category != EventCategory.normal);
+    final visible = divided
+        ? widget.events.where((e) => e.category == _category).toList()
+        : widget.events;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (divided) ...[
+          EventCategoryTabs(
+            selected: _category,
+            counts: {
+              for (final c in EventCategory.values)
+                c: widget.events.where((e) => e.category == c).length,
+            },
+            onChanged: (c) => setState(() => _category = c),
+          ),
+          const SizedBox(height: 12),
+          if (visible.isEmpty) Text('${_category.label}はありません。'),
+        ],
+        MyEventList(
+          events: visible,
+          onTap: widget.onTap,
+          showRole: widget.showRole,
+        ),
+      ],
+    );
+  }
 }
 
 /// イベントの一覧(担当イベント・イベント管理者設定で共通)。eventIdは表示しない。

@@ -19,9 +19,11 @@ import 'access_service.dart';
 import 'assignment_pages.dart';
 import 'auth_client.dart';
 import 'auth_gate.dart';
+import 'event_archive.dart';
 import 'participant_search_service.dart';
 import 'reception_page.dart';
 import 'reception_service.dart';
+import 'reception_status_page.dart' show formatJstDateTime;
 
 const _muted = Color(0xff5c6670);
 const _ok = Color(0xff067647);
@@ -199,7 +201,7 @@ class _ParticipantSearchPageState extends State<ParticipantSearchPage> {
       appBar: AppBar(
         title: const Text('参加者検索・QR表示'),
         backgroundColor: Colors.white,
-        actions: [if (widget.service is CallableParticipantSearchService) TextButton(
+        actions: [if (widget.service is CallableParticipantSearchService && result?.eventArchived != true) TextButton(
           onPressed: _register, child:const Text('当日参加者登録'))],
       ),
       body: Align(
@@ -209,6 +211,16 @@ class _ParticipantSearchPageState extends State<ParticipantSearchPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // 案内の有無で検索欄の位置を変えない(作り直されると、日本語入力の変換が途切れる)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: result?.eventArchived == true
+                    ? const Padding(
+                        padding: EdgeInsets.only(top: 16),
+                        child: ArchivedNotice(),
+                      )
+                    : null,
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
                 child: TextField(
@@ -522,16 +534,18 @@ class _ParticipantDetailPageState extends State<ParticipantDetailPage> {
   }
 
   Widget _detail(BuildContext context, ParticipantCard card) {
+    final canManageTests = widget.canManageTests && !card.eventArchived;
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (card.eventArchived) const ArchivedNotice(),
         _Header(card: card),
-        if (card.isTestParticipant && !widget.canManageTests)
+        if (card.isTestParticipant && !canManageTests)
           const Text(
             '社内テスト参加者',
             style: TextStyle(color: _warn, fontWeight: FontWeight.bold),
           ),
-        if (widget.canManageTests)
+        if (canManageTests)
           SwitchListTile(
             key: const Key('participant-test-switch'),
             contentPadding: EdgeInsets.zero,
@@ -543,6 +557,26 @@ class _ParticipantDetailPageState extends State<ParticipantDetailPage> {
       ],
     );
     final qr = _QrPanel(card: card, view: _latestView ?? card.view);
+    if (card.eventArchived) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                const SizedBox(height: 12),
+                _ArchivedReceptionPanel(view: card.view),
+                const SizedBox(height: 12),
+                qr,
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final reception = ConfirmedReceptionPage(
       key: ValueKey('reception-$_generation'),
       embedded: true,
@@ -629,6 +663,40 @@ class _ParticipantDetailPageState extends State<ParticipantDetailPage> {
   }
 }
 
+/// アーカイブ済みのイベントで、受付の結果だけを表示する(操作は出さない)。
+class _ArchivedReceptionPanel extends StatelessWidget {
+  const _ArchivedReceptionPanel({required this.view});
+  final ReceptionView view;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    key: const Key('archived-reception'),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            '受付の記録',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          if (view.programs.isEmpty) const Text('有効な参加資格はありません。'),
+          for (final p in view.programs)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                '${p.name}${p.timeText != null ? '　${p.timeText}' : ''}\n'
+                '予定${p.plannedCount}名　'
+                '${p.checkedIn ? '受付済み${p.attendedCount != null ? '（${p.attendedCount}名）' : ''}'
+                          '${p.checkedInAt != null ? '　${formatJstDateTime(p.checkedInAt!)}' : ''}' : '未受付'}',
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
 class _Header extends StatelessWidget {
   const _Header({required this.card});
   final ParticipantCard card;
@@ -665,9 +733,9 @@ class _QrPanel extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       child: Column(
         children: [
-          const Text(
-            '受付端末で、このQRを読み取ってください',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          Text(
+            card.eventArchived ? '発行済みのQR' : '受付端末で、このQRを読み取ってください',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 12),
           LayoutBuilder(

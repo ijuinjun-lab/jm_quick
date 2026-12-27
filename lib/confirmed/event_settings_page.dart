@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../widgets/common.dart';
+import 'event_archive.dart';
 import 'event_settings_service.dart';
 import 'winner_send_service.dart';
 
@@ -298,6 +299,7 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
       key: key,
       controller: c,
       maxLines: maxLines,
+      readOnly: view?.eventArchived == true,
       onChanged: (_) => setState(() => saved = null),
       decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder()),
     ),
@@ -307,7 +309,8 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
   Widget build(BuildContext context) {
     final v = view;
     final computed = v == null ? null : computeEventSettingsChanges(v.settings, _input);
-    final canSave = !saving && computed != null && computed.error == null && computed.changes.isNotEmpty;
+    final archived = v?.eventArchived == true;
+    final canSave = !archived && !saving && computed != null && computed.error == null && computed.changes.isNotEmpty;
     return PageFrame(
       title: 'イベント設定',
       child: Card(
@@ -316,11 +319,14 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'イベントの基本情報を確認・修正します。日時は日本時間です。'
-                'プログラム・参加者・受付・メールの文面は、この画面では変わりません。',
-                style: TextStyle(color: Color(0xff5c6670)),
-              ),
+              if (archived)
+                const ArchivedNotice()
+              else
+                const Text(
+                  'イベントの基本情報を確認・修正します。日時は日本時間です。'
+                  'プログラム・参加者・受付・メールの文面は、この画面では変わりません。',
+                  style: TextStyle(color: Color(0xff5c6670)),
+                ),
               const SizedBox(height: 12),
               if (loading && v == null) const Center(child: CircularProgressIndicator()),
               if (loadError != null)
@@ -331,7 +337,7 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
                   child: Text(loadError!),
                 ),
               if (v != null) ...[
-                if (v.sentMail.any) _mailWarning(v.sentMail, key: const Key('event-settings-mail-warning')),
+                if (v.sentMail.any && !archived) _mailWarning(v.sentMail, key: const Key('event-settings-mail-warning')),
                 _field(name, 'イベント名', const Key('event-settings-name')),
                 _field(date, '開催日(日本時間)', const Key('event-settings-date'), hint: '2026/11/30'),
                 Row(
@@ -341,7 +347,7 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
                     Expanded(child: _field(end, '終了時刻', const Key('event-settings-end'), hint: '17:00')),
                   ],
                 ),
-                if (v.settings.endAt == null)
+                if (v.settings.endAt == null && !archived)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 12),
                     child: Text(
@@ -353,7 +359,7 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
                 _field(venue, '会場名', const Key('event-settings-venue')),
                 _field(address, '住所', const Key('event-settings-address'), maxLines: 2),
                 _field(access, 'アクセス', const Key('event-settings-access'), maxLines: 3),
-                if (computed?.error != null)
+                if (computed?.error != null && !archived)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Text(
@@ -362,7 +368,7 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
                       style: const TextStyle(color: Color(0xffb42318)),
                     ),
                   ),
-                if (computed != null && computed.error == null && computed.changes.isEmpty)
+                if (!archived && computed != null && computed.error == null && computed.changes.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 8),
                     child: Text('変更はありません。', key: Key('event-settings-no-change'), style: TextStyle(color: Color(0xff5c6670))),
@@ -371,7 +377,7 @@ class _EventSettingsPageState extends State<EventSettingsPage> {
                   spacing: 12,
                   runSpacing: 8,
                   children: [
-                    FilledButton.icon(
+                    if (!archived) FilledButton.icon(
                       key: const Key('event-settings-save'),
                       onPressed: canSave ? _save : null,
                       icon: saving

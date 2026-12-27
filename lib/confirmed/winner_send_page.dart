@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../widgets/common.dart';
+import 'event_archive.dart';
 import 'winner_mail_service.dart';
 import 'winner_send_job_page.dart';
 import 'winner_send_service.dart';
@@ -236,6 +237,7 @@ class _WinnerSendPageState extends State<WinnerSendPage> {
         : Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (batchList?.eventArchived == true) const ArchivedNotice(),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),
@@ -297,7 +299,7 @@ class _WinnerSendPageState extends State<WinnerSendPage> {
                 : '現在の当選メールのテンプレート：v${list.templateVersion}'
                       '(送信ジョブ作成時にこのバージョンで固定されます)',
           ),
-          if (!list.templateReady)
+          if (!list.templateReady && !list.eventArchived)
             for (final problem in list.templateProblems)
               Text(
                 '設定が完了していません($problem)',
@@ -310,9 +312,11 @@ class _WinnerSendPageState extends State<WinnerSendPage> {
 
   Widget _batchCard(SendBatchList list, SendBatch batch) {
     final job = batch.job;
+    final canCreate = batch.canCreateJob && !list.eventArchived;
     final busyHere = starting == batch.batchId;
     final reasons = [
-      for (final r in batch.blockedReasons)
+      if (!list.eventArchived)
+        for (final r in batch.blockedReasons)
         if (blockedReasonLabel(r).isNotEmpty) blockedReasonLabel(r),
     ];
     return Card(
@@ -347,7 +351,8 @@ class _WinnerSendPageState extends State<WinnerSendPage> {
             if (job != null) ...[
               const Divider(height: 24),
               _jobSummary(job),
-            ] else if (batch.targetCount != null && batch.canCreateJob)
+            ] else if (batch.targetCount != null &&
+                (batch.canCreateJob || list.eventArchived))
               const KeyValueRow('送信', '未送信(まだジョブは作成されていません)'),
             for (final reason in reasons)
               Padding(
@@ -366,7 +371,7 @@ class _WinnerSendPageState extends State<WinnerSendPage> {
                   child: const Text('送信状況を開く'),
                 ),
               ),
-            ] else if (batch.canCreateJob) ...[
+            ] else if (canCreate) ...[
               const Divider(height: 24),
               _previewSection(batch),
               const SizedBox(height: 10),

@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../services/app_check.dart';
 import 'access_role.dart';
 import 'auth_client.dart';
+import 'event_archive.dart';
 
 enum InvitationStatus { pending, accepted, expired, revoked, invalid }
 
@@ -100,6 +101,8 @@ String invitationErrorMessage(String? status, String? code) {
       return 'この招待は利用できません。招待した方に確認してください。';
     case 'invitation-email-mismatch':
       return '招待されたメールアドレスでログインしてください。';
+    case eventArchivedCode:
+      return 'このイベントは終了しているため、招待を受けられません。招待した方に確認してください。';
     case 'target-is-system-admin':
       return 'システム管理者のアカウントでは、この招待を受ける必要はありません。';
   }

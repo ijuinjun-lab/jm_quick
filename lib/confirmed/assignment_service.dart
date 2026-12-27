@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 
 import 'access_role.dart';
 import 'auth_client.dart';
+import 'event_archive.dart';
 
 /// 本人が管理・受付できるイベント(listMyEvents)。
 class MyEvent {
@@ -19,6 +20,8 @@ class MyEvent {
     required this.startAt,
     required this.venue,
     required this.eventRole,
+    this.archived = false,
+    this.isTestEvent = false,
   });
 
   final String eventId;
@@ -28,6 +31,12 @@ class MyEvent {
 
   /// このイベントでのrole。システム管理者(全イベント)ではnull。
   final EventRole? eventRole;
+
+  /// アーカイブ済み(閲覧専用)・テストイベントの区分。
+  final bool archived;
+  final bool isTestEvent;
+  EventCategory get category =>
+      EventCategory.of(archived: archived, isTest: isTestEvent);
 
   bool get isSystemAdmin => eventRole == null;
 
@@ -54,6 +63,8 @@ class MyEvent {
       startAt: DateTime.tryParse(json['startAt'] as String? ?? '')?.toLocal(),
       venue: json['venue'] as String? ?? '',
       eventRole: role,
+      archived: json['archived'] == true,
+      isTestEvent: json['isTestEvent'] == true,
     );
   }
 }
@@ -157,6 +168,8 @@ String assignmentErrorMessage(String? status, String? code) {
     case 'assignment-not-found':
     case 'invitation-not-found':
       return '対象が見つかりません。画面を更新してください。';
+    case eventArchivedCode:
+      return eventArchivedMessage;
     case 'invitation-mail-failed':
       return '招待メールを送信できませんでした。時間をおいて、もう一度招待してください。';
   }

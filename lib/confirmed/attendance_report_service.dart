@@ -16,7 +16,11 @@ class AttendanceReport {
     required this.participants,
     this.testParticipantIds = const [],
     this.testCandidateIds = const [],
+    this.eventArchived = false,
   });
+
+  /// アーカイブ済み(閲覧・出力だけ)。
+  final bool eventArchived;
 
   factory AttendanceReport.fromJson(Map<String, dynamic> json) {
     List<Map<String, dynamic>> maps(Object? value) => value is List
@@ -28,6 +32,7 @@ class AttendanceReport {
     return AttendanceReport(
       eventId: json['eventId'] as String? ?? '',
       eventName: json['eventName'] as String? ?? '',
+      eventArchived: json['eventArchived'] == true,
       programs: [
         for (final p in maps(json['programs']))
           if (p['programId'] is String)

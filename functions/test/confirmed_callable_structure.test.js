@@ -260,6 +260,11 @@ const AUTHORIZATION_MAP_PHASE_1B = {
   previewConfirmedImport: E_MANAGER,
   commitConfirmedImport: E_MANAGER,
   createConfirmedEvent: "confirmedCallable:systemAdmin",
+  // アーカイブ・復元・テストイベントの区分(システム管理者だけ)
+  getConfirmedEventArchiveStatus: "confirmedCallable:systemAdmin",
+  archiveConfirmedEvent: "confirmedCallable:systemAdmin",
+  restoreConfirmedEvent: "confirmedCallable:systemAdmin",
+  setConfirmedEventCategory: "confirmedCallable:systemAdmin",
   getConfirmedEventSummary: E_MANAGER,
   // イベント設定(基本情報の確認・修正。対象イベントのevent_manager以上。受付キー・公開callableには無い)
   getConfirmedEventSettings: E_MANAGER,
@@ -367,7 +372,7 @@ test("Phase 1B: 全exportの入口・認可レベル・対象イベントのreso
   const current = Object.fromEntries(exportsInIndex.map(({name, rhs}) => [name, authorizationOf(rhs)]));
   assert.deepEqual(current, AUTHORIZATION_MAP_PHASE_1B);
   // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本 + 手動配信確認2本 + 一斉メール下書き保存1本
-  assert.equal(exportsInIndex.length, 121); // クローク管理10本、 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
+  assert.equal(exportsInIndex.length, 125); // アーカイブ4本、 クローク管理10本、 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
 });
 
 test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていない(残すのはlegacyの明示allowlistだけ)", () => {
@@ -381,7 +386,8 @@ test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていな�
     if (PUBLIC_MONITOR_EXPORTS.includes(name)) { assert.match(rhs, /^publicCapabilityCallable\(limitedByMonitorToken\(/); continue; }
     // 受付キーの3本は、イベント単位の認可の代わりに「data.eventIdの受付キー」をguardが検証する(上の受付スタッフ用QRのテスト)
     if (Object.hasOwn(RECEPTION_KEY_EXPORTS, name)) { assert.match(rhs, /^confirmedReceptionKeyCallable\(/); continue; }
-    if (name === "createConfirmedEvent" || name === "updateConfirmedTestMailPolicy") { assert.match(rhs, /^confirmedCallable\("systemAdmin", /); continue; }
+    if (["createConfirmedEvent", "updateConfirmedTestMailPolicy", "getConfirmedEventArchiveStatus", "archiveConfirmedEvent", "restoreConfirmedEvent",
+      "setConfirmedEventCategory"].includes(name)) { assert.match(rhs, /^confirmedCallable\("systemAdmin", /); continue; }
     assert.match(rhs, EVENT_CALLABLE, `${name}はイベント単位の認可`);
   }
 });
