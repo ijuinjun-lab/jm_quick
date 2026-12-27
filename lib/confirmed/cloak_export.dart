@@ -132,7 +132,7 @@ Uint8List buildCloakXlsx({
         (header: '担当者', width: 30),
         (header: '理由', width: 34),
         (header: '変更内容', width: 40),
-        (header: '備考', width: 24),
+        (header: '備考', width: 44),
       ],
       rows: [
         for (final e in history)
@@ -146,7 +146,7 @@ Uint8List buildCloakXlsx({
             _change(e, settings, names),
             [
               if (e.fromLedger) '紙台帳',
-              if (e.manualTag) '番号を手入力',
+              ...e.skippedQr,
               if (e.overCapacity) '上限超過を確認して登録',
             ].join('、'),
           ],

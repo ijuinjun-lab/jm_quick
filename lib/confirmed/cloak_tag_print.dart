@@ -1,6 +1,6 @@
 // クローク番号札の印刷用PDF(A4)と、QRのPNG。ブラウザ上で作り、サーバーには保存しない。
 //
-// ■ 1行が1組。左が「預かり品用」、右が「お客様控え」で、番号もQRも同じ。1ページ5組。
+// ■ 1行が1組。左が「預かり品取付用」、右が「お客様控え」。番号は同じで、QRは用途ごとに違う。1ページ5組。
 // ■ QRは画像ではなく図形で描く(印刷しても輪郭がぼけない)。番号はPDF標準のフォント、日本語は端末のフォントを画像にしたもの。
 // ■ QRの内容はサーバーが返した文字列をそのまま使う。同じ番号札は、何度作っても同じQRになる。
 
@@ -11,9 +11,21 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'cloak_tag.dart' show CloakTagUse;
 import 'cloak_tag_text.dart';
 
-typedef CloakPrintTag = ({String tagNumber, String url});
+typedef CloakPrintTag = ({String tagNumber, String itemUrl, String stubUrl});
+
+extension CloakPrintTagUse on CloakPrintTag {
+  String url(CloakTagUse use) => switch (use) {
+    CloakTagUse.item => itemUrl,
+    CloakTagUse.stub => stubUrl,
+  };
+}
+
+/// QR画像のファイル名(拡張子なし)。画像だけでは見分けられないため、必ず用途を入れる。
+String cloakTagFileName(String tagNumber, CloakTagUse use) =>
+    '${tagNumber}_${use.label}';
 
 const cloakTagsPerPage = 5;
 const _quiet = 4; // QRの周囲に必要な余白(4モジュール)
@@ -58,13 +70,21 @@ Uint8List buildCloakTagPng(String url, {int scale = 10}) {
   return out.takeBytes();
 }
 
-/// 番号ごとのPNGをまとめたZIP(ファイル名は「001.png」)。
+/// 番号ごとのPNGをまとめたZIP(ファイル名は「001_お客様控え.png」など)。
 Future<Uint8List> buildCloakTagZip(List<CloakPrintTag> tags) async {
   final archive = Archive();
   for (final (index, t) in tags.indexed) {
     if (index % 20 == 0) await Future<void>.delayed(Duration.zero);
-    final png = buildCloakTagPng(t.url);
-    archive.addFile(ArchiveFile('${t.tagNumber}.png', png.length, png));
+    for (final use in CloakTagUse.values) {
+      final png = buildCloakTagPng(t.url(use));
+      archive.addFile(
+        ArchiveFile(
+          '${cloakTagFileName(t.tagNumber, use)}.png',
+          png.length,
+          png,
+        ),
+      );
+    }
   }
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
@@ -85,8 +105,11 @@ Future<Uint8List> buildCloakTagPdf({
   CloakTextBitmap Function(String text) renderText = renderCloakText,
 }) async {
   final pdf = _Pdf();
-  final itemLabel = pdf.text(renderText('預かり品用（品物に付ける）'), inverted: true);
-  final stubLabel = pdf.text(renderText('お客様控え（返却時に必要です）'));
+  final itemLabel = pdf.text(
+    renderText('${CloakTagUse.item.label}（品物に付ける）'),
+    inverted: true,
+  );
+  final stubLabel = pdf.text(renderText('${CloakTagUse.stub.label}（返却時に必要です）'));
   final heading = pdf.text(renderText('クローク 管理番号'));
   final event = pdf.text(renderText(eventName.isEmpty ? ' ' : eventName));
   final font = pdf.add(
@@ -115,17 +138,28 @@ Future<Uint8List> buildCloakTagPdf({
     }
     content.writeln('Q');
     for (final (row, t) in group.indexed) {
-      final qr = pdf.qr(t.url);
-      objects.write(' /Q$row $qr 0 R');
+      for (final use in CloakTagUse.values) {
+        objects.write(' /Q$row${use.name} ${pdf.qr(t.url(use))} 0 R');
+      }
       final y = _pageHeight - _margin - _cardHeight * (row + 1);
-      _card(content, _margin, y, row, t, true, itemLabel, heading, event);
+      _card(
+        content,
+        _margin,
+        y,
+        row,
+        t,
+        CloakTagUse.item,
+        itemLabel,
+        heading,
+        event,
+      );
       _card(
         content,
         _margin + _cardWidth,
         y,
         row,
         t,
-        false,
+        CloakTagUse.stub,
         stubLabel,
         heading,
         event,
@@ -157,12 +191,13 @@ void _card(
   double y,
   int row,
   CloakPrintTag tag,
-  bool item,
+  CloakTagUse use,
   ({int id, double ratio}) label,
   ({int id, double ratio}) heading,
   ({int id, double ratio}) event,
 ) {
   const pad = 3 * _mm;
+  final item = use == CloakTagUse.item;
   void image(
     String name,
     double ratio, {
@@ -178,7 +213,7 @@ void _card(
     );
   }
 
-  // 帯: 預かり品用は黒地に白、お客様控えは白地に黒(ひと目で区別する)
+  // 帯: 預かり品取付用は黒地に白、お客様控えは白地に黒(ひと目で区別する)
   final top = y + _cardHeight - _bar - 1.5 * _mm;
   final rect =
       '${_n(x + pad)} ${_n(top)} ${_n(_cardWidth - pad * 2)} ${_n(_bar)} re';
@@ -193,7 +228,7 @@ void _card(
   );
   final qrBottom = top - _qrSide;
   out.writeln(
-    'q ${_n(_qrSide)} 0 0 ${_n(_qrSide)} ${_n(x + pad)} ${_n(qrBottom)} cm /Q$row Do Q',
+    'q ${_n(_qrSide)} 0 0 ${_n(_qrSide)} ${_n(x + pad)} ${_n(qrBottom)} cm /Q$row${use.name} Do Q',
   );
   final left = x + pad + _qrSide + 1 * _mm;
   final width = x + _cardWidth - pad - left;

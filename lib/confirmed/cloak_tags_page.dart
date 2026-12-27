@@ -11,7 +11,7 @@ import '../services/participant_csv_export_service.dart'
     show safeExportFileName;
 import '../widgets/common.dart';
 import 'cloak_service.dart';
-import 'cloak_tag.dart' show cloakTagLabel;
+import 'cloak_tag.dart' show CloakTagUse, cloakTagLabel;
 import 'cloak_tag_print.dart';
 import 'cloak_widgets.dart';
 
@@ -176,12 +176,14 @@ class _CloakTagsPageState extends State<CloakTagsPage> {
     if (mounted) _save(bytes, '${_fileName('番号札QR')}.zip', 'application/zip');
   });
 
-  Future<void> _copy(CloakPrintTag t) async {
-    await Clipboard.setData(ClipboardData(text: t.url));
+  Future<void> _copy(CloakPrintTag t, CloakTagUse use) async {
+    await Clipboard.setData(ClipboardData(text: t.url(use)));
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('${t.tagNumber} のURLをコピーしました。')));
+      ..showSnackBar(
+        SnackBar(content: Text('${t.tagNumber}（${use.label}）のURLをコピーしました。')),
+      );
   }
 
   Widget _number(String key, String label, TextEditingController c) => Expanded(
@@ -205,7 +207,7 @@ class _CloakTagsPageState extends State<CloakTagsPage> {
         ),
         const SizedBox(height: 4),
         const Text(
-          '番号札は、預かり品用とお客様控えの2枚で1組です。発行する数は、保管上限と同じでなくてもかまいません。',
+          '番号札は、預かり品取付用とお客様控えの2枚で1組です。印刷される番号は同じですが、QRは違います。発行する数は、保管上限と同じでなくてもかまいません。',
           style: TextStyle(color: cloakMuted, fontSize: 12),
         ),
         const SizedBox(height: 14),
@@ -284,19 +286,31 @@ class _CloakTagsPageState extends State<CloakTagsPage> {
               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
           ),
-          TextButton(
-            key: Key('cloak-png-${t.tagNumber}'),
-            onPressed: () => _save(
-              buildCloakTagPng(t.url),
-              'クローク番号札QR_${t.tagNumber}.png',
-              'image/png',
-            ),
-            child: const Text('PNG'),
-          ),
-          TextButton(
-            key: Key('cloak-copy-${t.tagNumber}'),
-            onPressed: () => _copy(t),
-            child: const Text('URLをコピー'),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final use in CloakTagUse.values)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(use.label, style: const TextStyle(fontSize: 12)),
+                    TextButton(
+                      key: Key('cloak-png-${t.tagNumber}-${use.name}'),
+                      onPressed: () => _save(
+                        buildCloakTagPng(t.url(use)),
+                        'クローク番号札QR_${cloakTagFileName(t.tagNumber, use)}.png',
+                        'image/png',
+                      ),
+                      child: const Text('PNG'),
+                    ),
+                    TextButton(
+                      key: Key('cloak-copy-${t.tagNumber}-${use.name}'),
+                      onPressed: () => _copy(t, use),
+                      child: const Text('URLコピー'),
+                    ),
+                  ],
+                ),
+            ],
           ),
         ],
       ),

@@ -34,8 +34,15 @@ const _publicId = 'pub_000000000000000000000001';
 const _qr =
     'https://$_host/reception?eventId=$_event&participantId=p1&publicId=$_publicId';
 const _code = 'AAAAAAAAAAAAAAAAAAAAAA';
+const _stubCode = 'BBBBBBBBBBBBBBBBBBBBBB';
+
+/// 預かり品取付用のQR
 String _tagQr(String number, {String event = _event}) =>
-    'https://$_host/cloak-tag?e=$event&n=$number&k=$_code';
+    'https://$_host/cloak-tag?e=$event&n=$number&u=item&k=$_code';
+
+/// お客様控えのQR
+String _stubQr(String number) =>
+    'https://$_host/cloak-tag?e=$_event&n=$number&u=stub&k=$_stubCode';
 
 Map<String, dynamic> _item(
   String tag, {
@@ -469,17 +476,23 @@ void main() {
       expect(parse(_qr), isA<CloakPersonScan>());
       final tag = parse(_tagQr('012')) as CloakTagScan;
       expect(tag.eventId, _event);
+      expect(tag.use, CloakTagUse.item);
       expect(tag.tag, (tagNumber: '012', code: _code));
+      final stub = parse(_stubQr('012')) as CloakTagScan;
+      expect(stub.use, CloakTagUse.stub);
+      expect(stub.tag, (tagNumber: '012', code: _stubCode));
       for (final bad in [
         '012',
-        'https://example.com/cloak-tag?e=$_event&n=012&k=$_code',
-        'https://$_host/cloak-tag?e=$_event&n=012',
-        'https://$_host/cloak-tag?e=$_event&n=12&k=$_code',
-        'https://$_host/cloak-tag?e=$_event&n=0x1&k=$_code',
+        'https://example.com/cloak-tag?e=$_event&n=012&u=item&k=$_code',
+        'https://$_host/cloak-tag?e=$_event&n=012&u=item',
+        'https://$_host/cloak-tag?e=$_event&n=12&u=item&k=$_code',
+        'https://$_host/cloak-tag?e=$_event&n=0x1&u=item&k=$_code',
         'https://$_host/cloak-tag?n=012&k=$_code',
-        'https://$_host/cloak-tag?e=%FF&n=012&k=$_code',
+        'https://$_host/cloak-tag?e=%FF&n=012&u=item&k=$_code',
+        'https://$_host/cloak-tag?e=$_event&n=012&k=$_code',
+        'https://$_host/cloak-tag?e=$_event&n=012&u=other&k=$_code',
         'https://$_host/reception?eventId=$_event',
-        'ftp://$_host/cloak-tag?e=$_event&n=012&k=$_code',
+        'ftp://$_host/cloak-tag?e=$_event&n=012&u=item&k=$_code',
       ]) {
         expect(parse(bad), isA<CloakUnknownScan>(), reason: bad);
       }
@@ -489,7 +502,9 @@ void main() {
     });
 
     test('参加者が自分のスマートフォンで開いた場合は、固定の案内だけを表示する', () {
-      expect(resolveRoute(Uri.parse(_tagQr('001'))), isA<CloakTagInfoPage>());
+      for (final url in [_tagQr('001'), _stubQr('001')]) {
+        expect(resolveRoute(Uri.parse(url)), isA<CloakTagInfoPage>());
+      }
     });
 
     test('PNG: QRの内容どおりの白黒画像になり、何度作っても同じ', () {
@@ -523,10 +538,14 @@ void main() {
       }
     });
 
-    test('PDF: A4に1ページ5組。預かり品用と控えの2枚が、同じ番号・同じQRになる', () async {
+    test('PDF: A4に1ページ5組。取付用と控えは、同じ番号で違うQRになる', () async {
       final tags = [
         for (var i = 1; i <= 12; i++)
-          (tagNumber: '$i'.padLeft(3, '0'), url: _tagQr('$i'.padLeft(3, '0'))),
+          (
+            tagNumber: '$i'.padLeft(3, '0'),
+            itemUrl: _tagQr('$i'.padLeft(3, '0')),
+            stubUrl: _stubQr('$i'.padLeft(3, '0')),
+          ),
       ];
       final pdf = await buildCloakTagPdf(eventName: '架空イベント', tags: tags);
       expect(
@@ -559,9 +578,11 @@ void main() {
       for (final (index, t) in tags.indexed) {
         final page = contents[index ~/ 5];
         expect('(${t.tagNumber}) Tj'.allMatches(page).length, 2);
-        expect('/Q${index % 5} Do'.allMatches(page).length, 2);
+        for (final use in CloakTagUse.values) {
+          expect('/Q${index % 5}${use.name} Do'.allMatches(page).length, 1);
+        }
       }
-      expect('/Subtype /Form'.allMatches(text).length, 12);
+      expect('/Subtype /Form'.allMatches(text).length, 24);
     });
   });
 
@@ -575,7 +596,8 @@ void main() {
         for (var i = from; i <= to; i++)
           {
             'tagNumber': '$i'.padLeft(3, '0'),
-            'url': _tagQr('$i'.padLeft(3, '0')),
+            'itemUrl': _tagQr('$i'.padLeft(3, '0')),
+            'stubUrl': _stubQr('$i'.padLeft(3, '0')),
           },
       ],
     };
@@ -636,22 +658,29 @@ void main() {
       expect(find.textContaining('A4で2ページ'), findsOneWidget);
       await _tap(tester, 'cloak-tags-pdf');
       await _tap(tester, 'cloak-tags-zip');
-      await _tap(tester, 'cloak-png-002');
-      await _tap(tester, 'cloak-copy-002');
+      await _tap(tester, 'cloak-png-002-item');
+      await _tap(tester, 'cloak-png-002-stub');
+      await _tap(tester, 'cloak-copy-002-item');
       expect(copied, _tagQr('002'));
+      await _tap(tester, 'cloak-copy-002-stub');
+      expect(copied, _stubQr('002'));
       expect(saved.map((s) => (s.$1, s.$2)), [
         ('クローク番号札_001-006_架空_イベント.pdf', 'application/pdf'),
         ('クローク番号札QR_001-006_架空_イベント.zip', 'application/zip'),
-        ('クローク番号札QR_002.png', 'image/png'),
+        ('クローク番号札QR_002_預かり品取付用.png', 'image/png'),
+        ('クローク番号札QR_002_お客様控え.png', 'image/png'),
       ]);
       final zip = ZipDecoder().decodeBytes(saved[1].$3);
       expect(zip.files.map((f) => f.name), [
-        for (var i = 1; i <= 6; i++) '00$i.png',
+        for (var i = 1; i <= 6; i++)
+          for (final use in ['預かり品取付用', 'お客様控え']) '00${i}_$use.png',
       ]);
-      expect(zip.findFile('002.png')!.content, saved[2].$3);
+      expect(zip.findFile('002_預かり品取付用.png')!.content, saved[2].$3);
+      expect(zip.findFile('002_お客様控え.png')!.content, saved[3].$3);
+      expect(saved[2].$3, isNot(saved[3].$3));
       await _tap(tester, 'cloak-show-tags');
       expect(server.of('getConfirmedCloakTags').length, 1);
-      await _tap(tester, 'cloak-png-002');
+      await _tap(tester, 'cloak-png-002-item');
       expect(saved.last.$3, saved[2].$3, reason: '再印刷でも同じQR');
       expect(tester.takeException(), isNull);
     });
@@ -690,7 +719,7 @@ void main() {
       ]);
       expect(find.text('架空 花子 様'), findsOneWidget);
       expect(find.textContaining('第1部'), findsOneWidget);
-      expect(_stepText(tester), '番号札のQRを読み取る');
+      expect(_stepText(tester), '預かり品取付用のQRを読み取る');
       expect(find.byType(TextField), findsNothing, reason: '通常の操作に入力欄は無い');
 
       scan(_qr);
@@ -706,6 +735,10 @@ void main() {
       scan(_tagQr('012', event: 'ev-other'));
       await tester.pump();
       expect(find.textContaining('別のイベントの番号札'), findsOneWidget);
+      scan(_stubQr('012'));
+      await tester.pump();
+      expect(find.textContaining('これは「お客様控え」の番号札です'), findsOneWidget);
+      expect(server.of('lookupConfirmedCloak').length, 1);
 
       scan(_tagQr('012'));
       await tester.pumpAndSettle();
@@ -741,7 +774,7 @@ void main() {
       expect(server.operations.pending, isNull);
 
       await _tap(tester, 'cloak-another');
-      expect(_stepText(tester), '番号札のQRを読み取る');
+      expect(_stepText(tester), '預かり品取付用のQRを読み取る');
       expect(find.textContaining('預かり中：012'), findsOneWidget);
       scan(_tagQr('013'));
       await tester.pumpAndSettle();
@@ -826,7 +859,7 @@ void main() {
       }
       expect(find.textContaining('012 は使用済み'), findsOneWidget);
       expect(server.of('lookupConfirmedCloak').length, 2);
-      expect(_stepText(tester), '番号札のQRを読み取る');
+      expect(_stepText(tester), '預かり品取付用のQRを読み取る');
       server.on.clear();
       await _tap(tester, 'cloak-resume');
       scan(_tagQr('013'));
@@ -981,16 +1014,19 @@ void main() {
       scan(_qr);
       await tester.pump();
       expect(find.textContaining('これは参加者のQRです'), findsOneWidget);
+      scan(_tagQr('012'));
+      await tester.pump();
+      expect(find.textContaining('これは「預かり品取付用」の番号札です'), findsOneWidget);
       expect(server.calls, isEmpty);
-      scan(_tagQr('012'));
-      scan(_tagQr('012'));
+      scan(_stubQr('012'));
+      scan(_stubQr('012'));
       await tester.pumpAndSettle();
       expect(server.of('lookupConfirmedCloak'), [
-        {'eventId': _event, 'tagNumber': '012', 'tagCode': _code},
+        {'eventId': _event, 'tagNumber': '012', 'tagCode': _stubCode},
       ]);
       expect(find.text('架空 花子 様'), findsOneWidget);
       expect(find.textContaining('ほかに 013 も'), findsOneWidget);
-      scan(_tagQr('012'));
+      scan(_stubQr('012'));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const Key('cloak-scan-item')),
@@ -998,12 +1034,20 @@ void main() {
         reason: '半券が写り続けていても、2枚目として読まない',
       );
       await _tap(tester, 'cloak-scan-item');
-      expect(_stepText(tester), '品物の番号札のQRを読み取る');
+      expect(_stepText(tester), '預かり品取付用のQRを読み取る');
+      scan(_stubQr('012'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('これは「お客様控え」の番号札です'),
+        findsOneWidget,
+        reason: '同じ札の2回読みでは進まない',
+      );
+      expect(find.byKey(const Key('cloak-return')), findsNothing);
       scan(_tagQr('013'));
       await tester.pumpAndSettle();
       expect(find.textContaining('番号が一致しません'), findsOneWidget);
       expect(find.textContaining('返却しないで'), findsOneWidget);
-      expect(_stepText(tester), '品物の番号札のQRを読み取る');
+      expect(_stepText(tester), '預かり品取付用のQRを読み取る');
       expect(find.byKey(const Key('cloak-return')), findsNothing);
       scan(_tagQr('012'));
       await tester.pumpAndSettle();
@@ -1022,7 +1066,7 @@ void main() {
         server.of('returnConfirmedCloakItem').single..remove('operationId'),
         {
           'eventId': _event,
-          'stubTag': {'tagNumber': '012', 'tagCode': _code},
+          'stubTag': {'tagNumber': '012', 'tagCode': _stubCode},
           'itemTag': {'tagNumber': '012', 'tagCode': _code},
           'participantId': 'p1',
           'publicId': _publicId,
@@ -1080,7 +1124,7 @@ void main() {
         server,
         CloakCounterMode.giveBack,
       );
-      scan(_tagQr('012'));
+      scan(_stubQr('012'));
       await tester.pumpAndSettle();
       expect(find.textContaining('012 は返却済みです'), findsOneWidget);
       expect(find.byKey(const Key('cloak-scan-item')), findsNothing);
@@ -1095,7 +1139,7 @@ void main() {
           'この預かり品は返却済みです。',
         );
       };
-      scan(_tagQr('012'));
+      scan(_stubQr('012'));
       await tester.pumpAndSettle();
       await _tap(tester, 'cloak-scan-item');
       scan(_tagQr('012'));
@@ -1509,7 +1553,22 @@ void main() {
       contains('種別：コート→ベビーカー、公演：第1部→第2部'),
     );
 
-    expect(_xml(xlsx, 'xl/worksheets/sheet3.xml'), contains('番号を手入力'));
+    expect(
+      _xml(xlsx, 'xl/worksheets/sheet3.xml'),
+      contains('預かり品取付用のQR照合を省略（番号を手入力）'),
+    );
+    List<String> skipped(String? verification) =>
+        CloakHistoryEntry.fromJson({'verification': verification}).skippedQr;
+    for (final none in ['qr+tag-qr', 'qr+stub-qr+item-qr', null]) {
+      expect(skipped(none), isEmpty);
+    }
+    expect(skipped('search+tag-qr'), ['参加者QRの照合を省略（氏名で検索）']);
+    expect(skipped('identity+stub-manual+item-manual'), [
+      'お客様控えのQR照合を省略（番号を手入力）',
+      '預かり品取付用のQR照合を省略（番号を手入力）',
+      '参加者QRの照合を省略（本人確認）',
+    ]);
+    expect(skipped('identity+manager'), ['番号札・参加者のQR照合を省略（本人確認）']);
 
     final csv = buildCloakCsv(settings: settings, board: board);
     expect(csv.take(3), [0xEF, 0xBB, 0xBF]);

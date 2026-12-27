@@ -23,18 +23,21 @@
 ## 番号札
 
 - 「クローク設定」の「番号札」で、開始番号と終了番号（1〜9999）を指定して発行する。枚数は保管上限と無関係。発行した番号は取り消せない。
-- 1つの番号につき2枚（預かり品用・お客様控え）。2枚は同じ番号・同じQR。A4 1ページに5組。PDFの一括印刷、QRのPNG（1枚・ZIP一括）、URLのコピーができる。印刷は倍率100%で行う。
+- 1つの番号につき2枚。「預かり品取付用」と「お客様控え」で、印刷する番号は同じ、QRは違う。どちらのQRも同じ預かり記録に紐付く。
+- A4 1ページに5組。PDFの一括印刷、QRのPNG（1枚・ZIP一括。ファイル名に用途が入る）、URLのコピーができる。印刷は倍率100%で行う。
 - 再印刷しても、番号とQRは変わらない。
-- QRの内容は `{アプリのURL}/cloak-tag?e={eventId}&n={番号}&k={照合コード}`。個人情報は含まない。照合コードはイベントごとの秘密値から計算し、秘密値はサーバーの外へ出さない。
+- QRの内容は `{アプリのURL}/cloak-tag?e={eventId}&n={番号}&u={用途}&k={照合コード}`。用途は `item`（取付用）か `stub`（控え）。個人情報は含まない。照合コードはイベントごとの秘密値と、イベント・用途・番号から計算する。秘密値はサーバーの外へ出さない。
+- サーバーは、操作ごとに決まった用途の札だけを受け付ける（預かり＝取付用、返却の1枚目＝控え、2枚目＝取付用）。同じ札の2回読みや逆の読み取りでは、預かりも返却も成立しない。
 - 別のイベント・未発行・改ざんされた番号札は拒否する。参加者のQRを番号札として、または番号札を参加者のQRとして読むこともできない。
 - 発行していない番号は、手入力・紙台帳からの入力・番号の訂正でも使えない。予備を含めて事前に発行する。
 
 ## 窓口の操作
 
-- 預かり：参加者QR → 番号札QR → 種別を選んで確定 → 同じ参加者の追加品、または次の参加者。
-- 返却：お客様控えのQR → 預かり品を取り出し、品物の番号札QR → 参加者QR（または本人確認）→ 確定。
-- 番号の手入力と氏名検索は、QRの破損や忘れなどの例外用。手入力したことは履歴に残る。
-- お客様控えと品物の番号札は同じQRなので、**同じ1枚を2回読んだことはシステムでは検出できない**。2枚目はボタンを押すまで読み取らない。必ず品物に付いている札を読み取る。
+- 預かり：参加者QR → 預かり品取付用のQR → 種別を選んで確定 → 同じ参加者の追加品、または次の参加者。
+- 返却：お客様控えのQR → 預かり品を取り出し、預かり品取付用のQR → 参加者QR（または本人確認）→ 確定。
+- 預かりのときに控えのQRは読み取らない。2枚の番号が同じことを目で確認してから、控えを渡す。
+- 番号の手入力と氏名検索は、QRの破損や忘れなどの例外用。どのQRの照合を省略したかは、操作履歴とExcelに残る。
+- 手順と違う札を読むと、画面に札の種類と正しい札が表示され、先へ進まない。
 
 ## 既存の受付機能の実機検証結果（iPhone 13 mini・Chrome、社内テスト専用イベント）
 
@@ -62,4 +65,4 @@
 
 ## 公開時に反映するもの（承認後）
 
-Functions 10本（`getConfirmedCloakSettings` `updateConfirmedCloakSettings` `lookupConfirmedCloak` `getConfirmedCloakBoard` `depositConfirmedCloakItems` `returnConfirmedCloakItem` `manageConfirmedCloakItem` `getConfirmedCloakHistory` `issueConfirmedCloakTags` `getConfirmedCloakTags`）→ Firestore Rules → Hosting の順。インデックスの変更はない。Hostingは本番用のApp Checkキーを指定してビルドする。
+手順の全体は `docs/release_cloak_archive.md`。クローク分は、Functions 10本（`getConfirmedCloakSettings` `updateConfirmedCloakSettings` `lookupConfirmedCloak` `getConfirmedCloakBoard` `depositConfirmedCloakItems` `returnConfirmedCloakItem` `manageConfirmedCloakItem` `getConfirmedCloakHistory` `issueConfirmedCloakTags` `getConfirmedCloakTags`）と Firestore Rules、Hosting。インデックスの変更はない。

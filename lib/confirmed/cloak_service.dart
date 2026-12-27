@@ -82,11 +82,15 @@ class CloakIssuedTags {
       ranges = _list(j['tagRanges'], _range),
       tags = _list(
         j['tags'],
-        (t) => (tagNumber: _text(t['tagNumber']), url: _text(t['url'])),
+        (t) => (
+          tagNumber: _text(t['tagNumber']),
+          itemUrl: _text(t['itemUrl']),
+          stubUrl: _text(t['stubUrl']),
+        ),
       );
   final String eventName;
   final List<CloakTagRange> ranges;
-  final List<({String tagNumber, String url})> tags;
+  final List<({String tagNumber, String itemUrl, String stubUrl})> tags;
 }
 
 class CloakSettings {
@@ -276,6 +280,17 @@ const _actionLabels = {
   'ledger-return': '紙台帳から返却入力',
 };
 
+/// サーバーが記録した確認方法(verification)のうち、QRを読まずに行ったもの。
+List<String> _skippedQr(String verification) => [
+  if (verification == 'identity+manager') '番号札・参加者のQR照合を省略（本人確認）',
+  if (verification.contains('stub-manual')) 'お客様控えのQR照合を省略（番号を手入力）',
+  if (verification.contains('item-manual') ||
+      verification.contains('tag-manual'))
+    '預かり品取付用のQR照合を省略（番号を手入力）',
+  if (verification.startsWith('search+')) '参加者QRの照合を省略（氏名で検索）',
+  if (verification.startsWith('identity+stub')) '参加者QRの照合を省略（本人確認）',
+];
+
 /// 履歴の1件に記録された、その時点の内容。
 typedef CloakAudit = ({
   CloakStatus status,
@@ -291,7 +306,7 @@ class CloakHistoryEntry {
       action = _actionLabels[j['action']] ?? _text(j['action']),
       fromLedger = j['source'] == 'ledger',
       reason = _text(j['reason']),
-      manualTag = _text(j['verification']).contains('manual'),
+      skippedQr = _skippedQr(_text(j['verification'])),
       occurredAt = _date(j['occurredAt']),
       changedAt = _date(j['changedAt']),
       actor = _text(j['actor']),
@@ -314,8 +329,8 @@ class CloakHistoryEntry {
   final bool fromLedger;
   final String reason;
 
-  /// 番号札のQRを読まずに、番号を手入力した。
-  final bool manualTag;
+  /// 例外対応で、QRによる照合を省略した内容(省略していなければ空)。
+  final List<String> skippedQr;
 
   /// 実際の日時(紙台帳の入力では台帳の時刻)。
   final DateTime? occurredAt;
@@ -639,7 +654,7 @@ class CloakOperations {
       },
   ];
 
-  /// 返却。[stub]は参加者の半券、[tag]は預かり品に付いている番号札。
+  /// 返却。[stub]はお客様控え、[tag]は預かり品に付いている番号札。
   Future<CloakResult> giveBack(
     CloakItem item, {
     required CloakTag stub,

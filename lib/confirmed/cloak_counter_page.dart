@@ -1,11 +1,11 @@
 // クロークの窓口(預かり受付・返却受付)。スマートフォンで、QRを順番に読み取って確定する。
 //
-//   預かり: 参加者のQR → 番号札のQR → 種別を選んで確定
-//   返却:   半券のQR → 預かり品に付いた番号札のQR(一致しなければ進めない) → 参加者のQRまたは本人確認 → 確定
+//   預かり: 参加者のQR → 預かり品取付用のQR → 種別を選んで確定
+//   返却:   お客様控えのQR → 預かり品取付用のQR(番号が一致しなければ進めない) → 参加者のQRまたは本人確認 → 確定
 //
 // ■ 入場受付の画面・処理は使わない(カメラ部品とQRの形式の検証だけを共用する)。QRを読んでも入場受付は変わらない。
 // ■ 番号の手入力は、QRが読めない場合だけ。サーバーの履歴に「手入力」と残る。
-// ■ 半券と預かり品の番号札は同じQRなので、半券を続けて2回読まないよう、2枚目はボタンを押してから読み取る。
+// ■ 取付用と控えはQRが違う。手順と違う札・同じ札の2回読みは、この画面でもサーバーでも受け付けない。
 // ■ カメラは1つだけ起動して維持し、読み取り以外の画面では解析だけを止める(入場受付と同じ方式)。
 // ■ 発行済み・未使用・上限・一致・権限は、サーバーが確定時に必ず検証する。
 
@@ -32,21 +32,24 @@ enum CloakCounterMode {
 
 enum _Step {
   person(1, '参加者のQR', Icons.person),
-  depositTag(2, '番号札のQR', Icons.confirmation_number),
+  depositTag(2, '預かり品取付用のQR', Icons.confirmation_number, CloakTagUse.item),
   depositConfirm(3, '種別を選んで確定', null),
-  stub(1, 'お客様控えのQR', Icons.receipt_long),
+  stub(1, 'お客様控えのQR', Icons.receipt_long, CloakTagUse.stub),
   stubInfo(2, '預かり品を取り出す', null),
-  itemTag(2, '品物の番号札のQR', Icons.confirmation_number),
+  itemTag(2, '預かり品取付用のQR', Icons.confirmation_number, CloakTagUse.item),
   owner(3, '参加者のQR', Icons.person),
   returnConfirm(3, '確認して返却', null),
   done(3, '完了', null);
 
-  const _Step(this.number, this.label, this.icon);
+  const _Step(this.number, this.label, this.icon, [this.use]);
   final int number;
   final String label;
 
   /// 読み取る画面だけにある。
   final IconData? icon;
+
+  /// 読み取る番号札の用途(番号札を読む手順だけにある)。
+  final CloakTagUse? use;
   bool get scanning => icon != null;
 }
 
@@ -197,7 +200,7 @@ class _CloakCounterPageState extends State<CloakCounterPage> {
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return; // 検索・入力中
     final host = widget.expectedHost ?? Uri.base.host;
     final scan = parseCloakScan(raw, expectedHost: host.isEmpty ? null : host);
-    final wantsPerson = _step == _Step.person || _step == _Step.owner;
+    final wantsPerson = _step.use == null;
     switch (scan) {
       case CloakPersonScan(:final qr) when wantsPerson:
         if (qr.eventId != _operations.eventId) {
@@ -205,9 +208,13 @@ class _CloakCounterPageState extends State<CloakCounterPage> {
         }
         if (_step == _Step.owner) return _matchOwner(qr);
         _openPerson(qr.participantId, publicId: qr.publicId, raw: raw);
-      case CloakTagScan(:final eventId, :final tag) when !wantsPerson:
+      case CloakTagScan(:final eventId, :final use, :final tag)
+          when !wantsPerson:
         if (eventId != _operations.eventId) {
           return _reject('別のイベントの番号札です。このイベントでは使えません。');
+        }
+        if (use != _step.use) {
+          return _reject('これは「${use.label}」の番号札です。${_step.label}を読み取ってください。');
         }
         _onTag(tag, raw: raw);
       case CloakPersonScan():
@@ -282,7 +289,7 @@ class _CloakCounterPageState extends State<CloakCounterPage> {
   void _matchTag(CloakTag tag, {String? raw}) {
     if (tag.tagNumber != _stub!.tagNumber) {
       return _reject(
-        '番号が一致しません。お客様控えは ${_stub!.tagNumber}、この番号札は ${tag.tagNumber} です。'
+        '番号が一致しません。お客様控えは ${_stub!.tagNumber}、預かり品は ${tag.tagNumber} です。'
         '返却しないで、正しい預かり品を確認してください。',
       );
     }
@@ -562,7 +569,7 @@ class _CloakCounterPageState extends State<CloakCounterPage> {
               _withoutQr(),
               if (_step == _Step.stub)
                 const Text(
-                  'お客様控え（半券）がない場合は返却せず、イベント管理者を呼んでください。',
+                  'お客様控えがない場合は返却せず、イベント管理者を呼んでください。',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: cloakMuted, fontSize: 12),
                 ),
@@ -774,9 +781,9 @@ class _CloakCounterPageState extends State<CloakCounterPage> {
       _itemFacts(item),
       ..._othersNotice(),
       if (item.stored && !pending) ...[
-        const Text('預かり品を取り出し、品物に付いている番号札を読み取ってください。'),
+        const Text('預かり品を取り出し、品物に付いている番号札（預かり品取付用）を読み取ってください。'),
         const SizedBox(height: 8),
-        _primary('cloak-scan-item', '品物の番号札を読み取る', () => _go(_Step.itemTag)),
+        _primary('cloak-scan-item', '預かり品取付用を読み取る', () => _go(_Step.itemTag)),
       ],
       const SizedBox(height: 8),
       _cancel(),
@@ -856,7 +863,7 @@ class _CloakCounterPageState extends State<CloakCounterPage> {
       if (!returned) ...[
         const SizedBox(height: 8),
         const Text(
-          '1枚を品物に付け、もう1枚（お客様控え）を参加者へ渡してください。',
+          '「預かり品取付用」を品物に付け、同じ番号の「お客様控え」を参加者へ渡してください。',
           textAlign: TextAlign.center,
           style: TextStyle(fontWeight: FontWeight.bold),
         ),

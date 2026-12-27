@@ -313,7 +313,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
             if (!s.eventArchived) menu(
               '預かり受付',
               Icons.move_to_inbox,
-              '参加者のQRと、番号札のQRを読み取って預かる',
+              '参加者のQRと、預かり品取付用のQRを読み取って預かる',
               (s) => CloakCounterPage(
                 mode: CloakCounterMode.deposit,
                 operations: operations,
@@ -324,7 +324,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
             if (!s.eventArchived) menu(
               '返却受付',
               Icons.outbox,
-              'お客様控えと、品物の番号札のQRを照合して返却する',
+              'お客様控えと、預かり品取付用のQRを照合して返却する',
               (s) => CloakCounterPage(
                 mode: CloakCounterMode.giveBack,
                 operations: operations,
@@ -1138,7 +1138,7 @@ class CloakHistoryTile extends StatelessWidget {
           '${cloakTime(entry.changedAt)} 記録　担当：${entry.actor}',
           if (entry.fromLedger) '実際の日時：${cloakTime(entry.occurredAt)}',
           if (entry.reason.isNotEmpty) '理由：${entry.reason}',
-          if (entry.manualTag) '番号を手入力',
+          ...entry.skippedQr,
           if (entry.overCapacity) '上限超過を確認して登録',
         ].join('\n'),
       ),
