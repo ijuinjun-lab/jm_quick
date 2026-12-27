@@ -227,7 +227,7 @@ class _ParticipantPickerState extends State<_ParticipantPicker> {
   );
 }
 
-/// 預かる品(管理番号と種別。複数可)と公演の入力値。
+/// 紙台帳の入力欄: 預かった品(管理番号と種別。複数可)と公演。
 class CloakItemsController {
   final rows = <({TextEditingController tag, ValueNotifier<String?> type})>[];
   String? programId;
@@ -252,9 +252,9 @@ class CloakItemsController {
     return null;
   }
 
-  List<({String tagNumber, String itemTypeId})> get items => [
+  List<CloakDepositItem> get items => [
     for (final r in rows)
-      (tagNumber: r.tag.text.trim(), itemTypeId: r.type.value!),
+      (tagNumber: r.tag.text.trim(), tagCode: null, itemTypeId: r.type.value!),
   ];
 }
 

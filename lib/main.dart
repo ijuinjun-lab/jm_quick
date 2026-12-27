@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 
 import 'confirmed/cloak_page.dart';
+import 'confirmed/cloak_tags_page.dart';
 import 'confirmed/assignment_pages.dart';
 import 'confirmed/confirmed_event_list_page.dart';
 import 'confirmed/console_page.dart';
@@ -120,6 +121,8 @@ Widget resolveRoute(Uri uri) => switch (uri.path) {
     eventId: uri.queryParameters['eventId'],
     settings: true,
   ),
+  // クローク番号札のQRを、参加者が自分のスマートフォンで開いた場合の案内(固定の文章だけ。通信しない)。
+  '/cloak-tag' => const CloakTagInfoPage(),
   '/console/scan' => ConfirmedScanReceptionRoute(
     eventId: uri.queryParameters['eventId'],
   ),

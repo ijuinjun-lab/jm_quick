@@ -10,6 +10,7 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 
 import 'auth_client.dart';
+import 'cloak_tag.dart';
 import 'participant_search_service.dart';
 import 'reception_service.dart'
     show CallableReceptionService, receptionRequestTimeout;
@@ -61,6 +62,32 @@ DateTime? parseCloakTime(String text) {
 typedef CloakItemType = ({String? itemTypeId, String name});
 typedef CloakEventProgram = ({String programId, String name});
 
+/// 発行済みの番号の範囲。
+typedef CloakTagRange = ({int from, int to});
+CloakTagRange _range(Map<String, dynamic> r) =>
+    (from: _int(r['from']), to: _int(r['to']));
+
+/// 預かる品。[tagCode]は番号札のQRを読んだ場合だけ入る(手入力ではnull)。
+typedef CloakDepositItem = ({
+  String tagNumber,
+  String? tagCode,
+  String itemTypeId,
+});
+
+/// 印刷用の番号札([url]がQRの内容)。
+class CloakIssuedTags {
+  CloakIssuedTags.fromJson(Map<String, dynamic> j)
+    : eventName = _text(j['eventName']),
+      ranges = _list(j['tagRanges'], _range),
+      tags = _list(
+        j['tags'],
+        (t) => (tagNumber: _text(t['tagNumber']), url: _text(t['url'])),
+      );
+  final String eventName;
+  final List<CloakTagRange> ranges;
+  final List<({String tagNumber, String url})> tags;
+}
+
 class CloakSettings {
   CloakSettings.fromJson(Map<String, dynamic> j)
     : eventName = _text(j['eventName']),
@@ -79,6 +106,7 @@ class CloakSettings {
       returnedCount = _int(j['returnedCount']),
       cancelledCount = _int(j['cancelledCount']),
       activity = _int(j['activity']),
+      tagRanges = _list(j['tagRanges'], _range),
       canManage = j['canManage'] == true;
 
   final String eventName;
@@ -93,6 +121,7 @@ class CloakSettings {
 
   /// 預かり・返却などのたびに増える番号(変化したときだけ一覧を読み直す)。
   final int activity;
+  final List<CloakTagRange> tagRanges;
   final bool canManage;
 
   bool get full => capacity != null && storedCount >= capacity!;
@@ -107,10 +136,15 @@ class CloakSettings {
 enum CloakStatus {
   stored('保管中'),
   returned('返却済み'),
-  cancelled('取消');
+  cancelled('取消'),
+
+  /// 取消したうえで、イベント管理者が番号の再使用を認めた。
+  released('取消（番号は再使用可）');
 
   const CloakStatus(this.label);
   final String label;
+
+  bool get isCancelled => this == cancelled || this == released;
   static CloakStatus of(Object? v) =>
       values.firstWhere((s) => s.name == v, orElse: () => cancelled);
 }
@@ -130,6 +164,7 @@ class CloakItem {
       returnFromLedger = j['returnSource'] == 'ledger',
       stubLost = j['stubLost'] == true,
       replacedBy = j['replacedBy'] as String?,
+      releasable = j['releasable'] == true,
       participantName = _text(j['participantName']),
       kana = _text(j['kana']),
       sourceReference = _text(j['sourceReference']),
@@ -148,6 +183,9 @@ class CloakItem {
   final bool returnFromLedger;
   final bool stubLost;
   final String? replacedBy;
+
+  /// 番号を再使用できるようにしてよい(取消済みで、返却の記録が一度もない)。
+  final bool releasable;
 
   // 一覧([CloakBoard])だけが持つ、参加者の表示用の情報(参加者の記録から毎回読む)。
   final String participantName;
@@ -226,6 +264,7 @@ const _actionLabels = {
   'return': '返却',
   'return-stub-lost': '返却(半券紛失)',
   'cancel': '取消',
+  'release': '番号の再使用を許可',
   'undo-return': '返却の取消',
   'correct': '訂正',
   'ledger-deposit': '紙台帳から預かり入力',
@@ -247,6 +286,7 @@ class CloakHistoryEntry {
       action = _actionLabels[j['action']] ?? _text(j['action']),
       fromLedger = j['source'] == 'ledger',
       reason = _text(j['reason']),
+      manualTag = _text(j['verification']).contains('manual'),
       occurredAt = _date(j['occurredAt']),
       changedAt = _date(j['changedAt']),
       actor = _text(j['actor']),
@@ -268,6 +308,9 @@ class CloakHistoryEntry {
   final String action;
   final bool fromLedger;
   final String reason;
+
+  /// 番号札のQRを読まずに、番号を手入力した。
+  final bool manualTag;
 
   /// 実際の日時(紙台帳の入力では台帳の時刻)。
   final DateTime? occurredAt;
@@ -333,13 +376,42 @@ class CallableCloakService {
     String? participantId,
     String? publicId,
     String? tagNumber,
+    String? tagCode,
   }) async => CloakLookup.fromJson(
     await call('lookupConfirmedCloak', {
       'eventId': eventId,
       'participantId': ?participantId,
       'publicId': ?publicId,
       'tagNumber': ?tagNumber,
+      'tagCode': ?tagCode,
     }),
+  );
+
+  /// これから預かりに使う番号札を確認する(発行済み・未使用でなければ例外)。
+  Future<void> checkTag(String eventId, CloakTag tag) => call(
+    'lookupConfirmedCloak',
+    {'eventId': eventId, ..._tag(tag), 'forDeposit': true},
+  );
+
+  static Map<String, Object> _tag(CloakTag tag) => {
+    'tagNumber': tag.tagNumber,
+    'tagCode': ?tag.code,
+  };
+
+  /// 番号札の一括発行。発行済みの番号を含んでいてもよい(QRは変わらない)。
+  Future<CloakIssuedTags> issueTags(String eventId, CloakTagRange range) =>
+      _tags('issueConfirmedCloakTags', eventId, range);
+
+  /// 発行済みの番号札(再印刷用)。
+  Future<CloakIssuedTags> issuedTags(String eventId, CloakTagRange range) =>
+      _tags('getConfirmedCloakTags', eventId, range);
+
+  Future<CloakIssuedTags> _tags(
+    String name,
+    String eventId,
+    CloakTagRange range,
+  ) async => CloakIssuedTags.fromJson(
+    await call(name, {'eventId': eventId, 'from': range.from, 'to': range.to}),
   );
 
   Future<CloakBoard> board(String eventId) async => CloakBoard.fromJson(
@@ -427,7 +499,8 @@ class CallableCloakService {
   }
 
   static const _inputMessages = {
-    'invalid-tag-number': '管理番号は、英数字とハイフンで20文字以内で入力してください。',
+    'invalid-tag-number': '管理番号は、番号札に印刷された数字を入力してください。',
+    'invalid-tag-range': '番号は1〜9999の整数で、開始番号を終了番号以下にしてください。',
     'duplicate-tag-in-request': '同じ管理番号が2回入力されています。',
     'invalid-capacity': '保管上限は1〜9999の整数で入力してください。',
     'item-type-required': '預かり品の種別を1つ以上登録してください。',
@@ -527,7 +600,7 @@ class CloakOperations {
     required String participantId,
     String? publicId,
     String? programId,
-    required List<({String tagNumber, String itemTypeId})> items,
+    required List<CloakDepositItem> items,
   }) => _submit(
     'depositConfirmedCloakItems',
     '預かり 番号 ${items.map((i) => i.tagNumber).join('、')}',
@@ -539,24 +612,28 @@ class CloakOperations {
     },
   );
 
-  static List<Map<String, String>> _items(
-    List<({String tagNumber, String itemTypeId})> items,
-  ) => [
+  static List<Map<String, String>> _items(List<CloakDepositItem> items) => [
     for (final i in items)
-      {'tagNumber': i.tagNumber, 'itemTypeId': i.itemTypeId},
+      {
+        'tagNumber': i.tagNumber,
+        'tagCode': ?i.tagCode,
+        'itemTypeId': i.itemTypeId,
+      },
   ];
 
+  /// 返却。[stub]は参加者の半券、[tag]は預かり品に付いている番号札。
   Future<CloakResult> giveBack(
     CloakItem item, {
+    required CloakTag stub,
+    required CloakTag tag,
     String? publicId,
-    required bool stubConfirmed,
     required bool identityConfirmed,
   }) => _submit('returnConfirmedCloakItem', '返却 番号 ${item.tagNumber}', {
-    'tagNumber': item.tagNumber,
+    'stubTag': CallableCloakService._tag(stub),
+    'itemTag': CallableCloakService._tag(tag),
     'participantId': item.participantId,
     'publicId': ?publicId,
     'expectedSequence': item.sequence,
-    'stubConfirmed': stubConfirmed,
     if (publicId == null) 'identityConfirmed': identityConfirmed,
   });
 
@@ -581,7 +658,7 @@ class CloakOperations {
   Future<CloakResult> ledgerDeposit({
     required String participantId,
     String? programId,
-    required List<({String tagNumber, String itemTypeId})> items,
+    required List<CloakDepositItem> items,
     required DateTime depositedAt,
     DateTime? returnedAt,
     required String reason,

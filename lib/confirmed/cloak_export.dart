@@ -146,6 +146,7 @@ Uint8List buildCloakXlsx({
             _change(e, settings, names),
             [
               if (e.fromLedger) '紙台帳',
+              if (e.manualTag) '番号を手入力',
               if (e.overCapacity) '上限超過を確認して登録',
             ].join('、'),
           ],

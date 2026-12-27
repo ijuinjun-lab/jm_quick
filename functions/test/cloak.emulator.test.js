@@ -5,6 +5,7 @@ const path = require("node:path");
 const {after, before, beforeEach, describe, test} = require("node:test");
 const {skipReason, startAdminEmulator} = require("../test_support/emulator_admin");
 const {createCloakApi, normalizeTag, itemDocId} = require("../confirmed/cloak_api");
+const {tagCode, tagUrl, verifyTagCode, addRange, isIssued} = require("../confirmed/cloak_tags");
 const {createPassApi} = require("../confirmed/pass_api");
 const {createAttendanceReportApi} = require("../confirmed/attendance_report_api");
 const {aggregateMonitor} = require("../confirmed/monitor_aggregate");
@@ -18,7 +19,8 @@ const pub = (n) => `pub_${String(n).padStart(24, "0")}`;
 let opCounter = 0;
 const op = () => `operation-${String(++opCounter).padStart(12, "0")}`;
 const LEVELS = {getSettings: "eventStaff", updateSettings: "eventManager", lookup: "eventStaff", board: "eventStaff", deposit: "eventStaff",
-  returnItem: "eventStaff", manage: "eventManager", history: "eventManager"};
+  returnItem: "eventStaff", manage: "eventManager", history: "eventManager", issueTags: "eventManager", getTags: "eventManager"};
+const APP = "https://app.invalid";
 
 test("管理番号の正規化: 全角・小文字・空白・横棒・先頭の0の違いを吸収し、文書IDがイベントと番号に1対1で対応する", () => {
   assert.deepEqual(normalizeTag(" ａ－００１ "), {tagNumber: "A-001", key: "A-1"});
@@ -29,15 +31,31 @@ test("管理番号の正規化: 全角・小文字・空白・横棒・先頭の
   assert.notEqual(itemDocId("ev_1", "2"), itemDocId("ev", "1-2"));
 });
 
+test("番号札のQR: 同じ番号なら常に同じ文字列で、参加者の情報を含まない。番号・イベント・秘密値・コードのどれが違っても検証に失敗する", () => {
+  const secret = Buffer.alloc(32, 7).toString("base64");
+  const url = tagUrl({appBaseUrl: "https://app.invalid/", secret, eventId: "ev_1", number: 1});
+  assert.match(url, /^https:\/\/app\.invalid\/cloak-tag\?e=ev_1&n=001&k=[A-Za-z0-9_-]{22}$/);
+  assert.equal(url, tagUrl({appBaseUrl: "https://app.invalid", secret, eventId: "ev_1", number: "1"}));
+  const code = tagCode(secret, "ev_1", 1);
+  assert.equal(verifyTagCode(secret, "ev_1", "1", code), true);
+  for (const args of [[secret, "ev_1", 2, code], [secret, "ev_2", 1, code], [Buffer.alloc(32, 8).toString("base64"), "ev_1", 1, code], [undefined, "ev_1", 1, code],
+    [secret, "ev_1", 1, `${code.slice(0, 21)}${code[21] === "A" ? "Q" : "A"}`], [secret, "ev_1", 1, ""], [secret, "ev_1", 1, `${code}A`]]) assert.equal(verifyTagCode(...args), false);
+  assert.equal(new Set(Array.from({length: 9999}, (_, i) => tagCode(secret, "ev_1", i + 1))).size, 9999);
+  assert.deepEqual(addRange(addRange(addRange([], 1, 60), 101, 120), 50, 70), [{from: 1, to: 70}, {from: 101, to: 120}]);
+  assert.deepEqual(addRange([{from: 1, to: 60}], 61, 61), [{from: 1, to: 61}]);
+  const ranges = [{from: 1, to: 60}];
+  assert.deepEqual(["1", "60", "0", "61", "A-1", ""].map((k) => isIssued(ranges, k)), [true, true, false, false, false, false]);
+});
+
 test("クロークの実装は、参加者・受付・イベントの記録へ書き込まず、transactionの中でも読まない(入場受付を待たせない)。メールの処理を持たない", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "confirmed", "cloak_api.js"), "utf8").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
-  assert.deepEqual([...source.matchAll(/tx\.(?:update|create|set|delete)\((\w+)/g)].map((m) => m[1]).sort(), ["historyRef", "ref", "ref", "ref", "ref", "sRef"]);
-  assert.deepEqual([...source.matchAll(/tx\.get(?:All)?\((\w+)/g)].map((m) => m[1]).sort(), ["ref", "sRef"]);
+  assert.deepEqual([...source.matchAll(/tx\.(?:update|create|set|delete)\((\w+)/g)].map((m) => m[1]).sort(), ["historyRef", "ref", "ref", "ref", "ref", "ref", "sRef"]);
+  assert.deepEqual([...source.matchAll(/tx\.get(?:All)?\((\w+)/g)].map((m) => m[1]).sort(), ["ref", "ref", "sRef"]);
   assert.doesNotMatch(source, /\.batch\(|bulkWriter|\.add\(|sendJobs|mailer|nodemailer|mail_transport/);
 });
 
 describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, () => {
-  let env; let db; let api; let clock;
+  let env; let db; let api; let clock; let codes;
   let type;
   const call = (name, uid, data) => confirmedEventCallable(LEVELS[name], EVENT_SCOPES.dataEventId, api[name], {db, logger: silent})
     .run({auth: uid ? {uid} : undefined, data});
@@ -47,10 +65,17 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     const itemTypes = names.map((name) => s.itemTypes.find((t) => t.name === name) || {name});
     return call("updateSettings", uid, {eventId, enabled, capacity, itemTypes, expectedRevision: s.revision});
   }
+  async function issue(from = 1, to = 100, {uid = "u-manager", eventId = "ev_1"} = {}) {
+    const result = await call("issueTags", uid, {eventId, from, to});
+    for (const t of result.tags) codes.set(`${eventId} ${Number(t.tagNumber)}`, new URL(t.url).searchParams.get("k"));
+    return result;
+  }
+  // 番号札のQRを読み取った場合の値(発行していない番号は、手入力と同じくコードなし)
+  const scanned = (tagNumber, eventId = "ev_1") => { const tagCode = codes.get(`${eventId} ${Number(tagNumber)}`); return {tagNumber, ...(tagCode ? {tagCode} : {})}; };
   const deposit = (tags, {uid = "u-staff", eventId = "ev_1", person = "p1", ...extra} = {}) => call("deposit", uid, {
-    eventId, operationId: op(), participantId: person, publicId: pub(person.slice(1)), items: tags.map((tagNumber) => ({tagNumber, itemTypeId: type})), ...extra});
+    eventId, operationId: op(), participantId: person, publicId: pub(person.slice(1)), items: tags.map((t) => ({...scanned(t, eventId), itemTypeId: type})), ...extra});
   const giveBack = (tagNumber, {uid = "u-staff", eventId = "ev_1", person = "p1", ...extra} = {}) => call("returnItem", uid, {
-    eventId, operationId: op(), tagNumber, participantId: person, publicId: pub(person.slice(1)), expectedSequence: 1, stubConfirmed: true, ...extra});
+    eventId, operationId: op(), stubTag: scanned(tagNumber, eventId), itemTag: scanned(tagNumber, eventId), participantId: person, publicId: pub(person.slice(1)), expectedSequence: 1, ...extra});
   const manage = (action, data, uid = "u-manager") => call("manage", uid, {eventId: "ev_1", operationId: op(), action, reason: "テストの理由", ...data});
   const item = async (key, eventId = "ev_1") => (await db.collection("cloakItems").doc(`${eventId}_${key}`).get()).data();
   const stored = async (eventId = "ev_1") => (await db.collection("cloakSettings").doc(eventId).get()).data().storedCount;
@@ -63,7 +88,8 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
   beforeEach(async () => {
     await env.clear();
     clock = Date.now();
-    api = createCloakApi({getDb: () => db, serverTimestamp: () => env.FieldValue.serverTimestamp(), logger: silent, now: () => clock});
+    codes = new Map();
+    api = createCloakApi({getDb: () => db, serverTimestamp: () => env.FieldValue.serverTimestamp(), logger: silent, now: () => clock, getAppBaseUrl: () => APP});
     await db.collection("accessRoles").doc("u-admin").set({role: "admin", active: true});
     await db.collection("accessRoles").doc("u-legacy-staff").set({role: "staff", active: true});
     for (const [eventId, uid, role] of [["ev_1", "u-staff", "staff"], ["ev_1", "u-staff2", "staff"], ["ev_1", "u-manager", "event_manager"], ["ev_2", "u-other", "event_manager"]]) {
@@ -85,6 +111,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     await person("p3", "ev_1", ["part-1", "part-2"]);
     await person("p9", "ev_2", ["part-1"]);
     type = (await enable()).itemTypes[0].itemTypeId;
+    await issue();
   });
 
   test("設定: 既存イベントは初期無効。無効なイベントでは設定の確認以外すべて拒否し、何も書かない", async () => {
@@ -126,7 +153,8 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     const inputs = {
       getSettings: {}, updateSettings: {enabled: true, capacity: 1, itemTypes: [], expectedRevision: 1}, lookup: {participantId: "p1"}, board: {}, history: {},
       deposit: {operationId: op(), participantId: "p1", items: [{tagNumber: "2", itemTypeId: type}]},
-      returnItem: {operationId: op(), tagNumber: "1", participantId: "p1", expectedSequence: 1, stubConfirmed: true, identityConfirmed: true},
+      returnItem: {operationId: op(), stubTag: scanned("1"), itemTag: scanned("1"), participantId: "p1", expectedSequence: 1, identityConfirmed: true},
+      issueTags: {from: 1, to: 5}, getTags: {from: 1, to: 5},
       manage: {operationId: op(), action: "cancel", reason: "x", tagNumber: "1", expectedSequence: 1},
     };
     for (const [name, data] of Object.entries(inputs)) {
@@ -143,6 +171,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
   test("他イベント: 別イベントの参加者・QR・預かり品は使えない。同じ番号でもイベントが違えば別の品", async () => {
     await enable({eventId: "ev_2", uid: "u-other"});
     const type2 = (await settings("u-other", "ev_2")).itemTypes[0].itemTypeId;
+    await issue(1, 100, {uid: "u-other", eventId: "ev_2"});
     await call("deposit", "u-other", {eventId: "ev_2", operationId: op(), participantId: "p9", publicId: pub(9), items: [{tagNumber: "7", itemTypeId: type2}]});
     assert.equal(await codeOf(deposit(["1"], {person: "p9"})), "participant-unavailable");
     assert.equal(await codeOf(call("lookup", "u-staff", {eventId: "ev_1", participantId: "p9", publicId: pub(9)})), "participant-unavailable");
@@ -160,14 +189,14 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     assert.deepEqual([seen.participant.name, seen.canDeposit, seen.items, seen.participant.programs], ["架空 p1", true, [], [{programId: "part-1", name: "第1部", checkedIn: false}]]);
     assert.equal(JSON.stringify(seen).includes("example.invalid"), false, "メールアドレスは返さない");
     const start = Date.now();
-    const result = await deposit(["１", "A-002"]);
-    assert.deepEqual([result.replay, result.storedCount, result.capacity, result.items.map((i) => i.tagNumber)], [false, 2, 60, ["1", "A-002"]]);
-    const data = await item("A-2");
+    const result = await deposit(["１", "２"]);
+    assert.deepEqual([result.replay, result.storedCount, result.capacity, result.items.map((i) => i.tagNumber)], [false, 2, 60, ["001", "002"]]);
+    const data = await item("2");
     assert.deepEqual([data.participantId, data.programId, data.status, data.itemTypeName, data.depositSource, data.createdBy], ["p1", "part-1", "stored", "ベビーカー", "normal", "u-staff"]);
     assert.ok(Math.abs(data.depositedAt.toMillis() - start) < 60000, "日時はサーバー時刻");
     assert.equal(JSON.stringify(data).includes("架空"), false);
-    const log = (await db.collection("cloakItems").doc("ev_1_A-2").collection("history").get()).docs.map((d) => d.data());
-    assert.deepEqual(log.map((h) => [h.action, h.sequence, h.changedBy, h.verification, h.before, h.after.status, h.after.participantId]), [["deposit", 1, "u-staff", "qr", null, "stored", "p1"]]);
+    const log = (await db.collection("cloakItems").doc("ev_1_2").collection("history").get()).docs.map((d) => d.data());
+    assert.deepEqual(log.map((h) => [h.action, h.sequence, h.changedBy, h.verification, h.before, h.after.status, h.after.participantId]), [["deposit", 1, "u-staff", "qr+tag-manual", null, "stored", "p1"]]);
     for (const publicId of [pub(2), "pub_short", ""]) assert.notEqual(await codeOf(deposit(["9"], {publicId})), "ok", publicId);
     assert.equal(await codeOf(deposit(["9"], {person: "p404"})), "participant-unavailable");
     assert.equal(await codeOf(deposit(["9", "09"])), "duplicate-tag-in-request");
@@ -188,7 +217,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     assert.equal(await codeOf(deposit(["1"], {person: "p2"})), "tag-in-use");
     await giveBack("1");
     const error = await deposit(["2", "1"], {person: "p2"}).catch((e) => e);
-    assert.deepEqual([error.details.code, error.details.tagNumbers], ["tag-in-use", ["1"]]);
+    assert.deepEqual([error.details.code, error.details.tagNumbers], ["tag-in-use", ["001"]]);
     assert.equal(await item("2"), undefined);
     await deposit(["3"]);
     await manage("cancel", {tagNumber: "3", expectedSequence: 1});
@@ -196,23 +225,125 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     assert.equal(await stored(), 0);
   });
 
-  test("返却: 半券の照合と、QRの一致または本人確認が必須。別人・別QR・古い画面・二重返却は拒否する", async () => {
+  test("返却: 半券と預かり品の番号札の一致、QRの一致または本人確認が必須。番号札の不一致・別人・別QR・古い画面・二重返却は拒否する", async () => {
     await deposit(["1", "2"]);
-    const base = {eventId: "ev_1", tagNumber: "1", participantId: "p1", expectedSequence: 1};
+    const base = {eventId: "ev_1", participantId: "p1", expectedSequence: 1};
     const attempt = (extra) => codeOf(call("returnItem", "u-staff", {...base, operationId: op(), ...extra}));
-    assert.equal(await attempt({publicId: pub(1)}), "stub-confirmation-required", "QRだけでは返却できない");
-    assert.equal(await attempt({identityConfirmed: true}), "stub-confirmation-required", "本人の申告だけでは返却できない");
-    assert.equal(await attempt({stubConfirmed: true}), "identity-confirmation-required");
-    assert.equal(await attempt({stubConfirmed: true, publicId: pub(2)}), "participant-unavailable");
+    const both = {stubTag: scanned("1"), itemTag: scanned("1")};
+    assert.equal(await attempt({publicId: pub(1), itemTag: scanned("1")}), "stub-tag-required", "半券がなければ返却できない");
+    assert.equal(await attempt({publicId: pub(1), stubTag: scanned("1")}), "item-tag-required");
+    assert.equal(await attempt({publicId: pub(1), stubTag: scanned("1"), itemTag: scanned("2")}), "tag-mismatch");
+    assert.equal(await attempt({publicId: pub(1), stubTag: {tagNumber: "1"}, itemTag: {tagNumber: "2"}}), "tag-mismatch", "手入力でも一致しなければ返却できない");
+    assert.equal(await attempt({publicId: pub(1), stubTag: {...scanned("2"), tagNumber: "1"}, itemTag: scanned("1")}), "tag-invalid", "番号だけ書き換えたQR");
+    assert.equal(await attempt({publicId: pub(1), ...both, stubConfirmed: true}), "unknown-key");
+    assert.equal(await attempt(both), "identity-confirmation-required");
+    assert.equal(await attempt({...both, publicId: pub(2)}), "participant-unavailable");
     assert.equal(await codeOf(giveBack("1", {person: "p2"})), "participant-mismatch");
     assert.equal(await codeOf(giveBack("1", {expectedSequence: 2})), "item-changed");
-    assert.equal(await attempt({stubConfirmed: true, identityConfirmed: true}), "ok", "QRなしでも、半券と本人確認で返却できる");
+    assert.deepEqual([await stored(), (await item("1")).historySequence], [2, 1], "拒否した操作では何も変わらない");
+    assert.equal(await attempt({...both, identityConfirmed: true}), "ok", "参加者QRなしでも、半券・番号札と本人確認で返却できる");
     assert.equal(await codeOf(giveBack("1")), "already-returned");
-    const result = await giveBack("2");
+    const result = await giveBack("2", {itemTag: {tagNumber: "2"}});
     assert.deepEqual([result.items[0].status, result.storedCount], ["returned", 0]);
     const data = await item("2");
     assert.deepEqual([data.returnSource, data.stubLost, data.updatedBy], ["normal", false, "u-staff"]);
-    assert.equal(await codeOf(giveBack("404")), "item-not-found");
+    const verifications = await Promise.all(["1", "2"].map(async (k) => (await db.collection("cloakItems").doc(`ev_1_${k}`).collection("history").get()).docs.map((d) => d.data()).find((h) => h.action === "return").verification));
+    assert.deepEqual(verifications, ["identity+stub-qr+item-qr", "qr+stub-qr+item-manual"]);
+    assert.equal(await codeOf(giveBack("99")), "item-not-found");
+  });
+
+  test("番号札の発行: 範囲で一括発行でき、追加・再印刷でも既存の番号とQRは変わらない。保管上限とは別。秘密値は返さない", async () => {
+    const first = await call("getTags", "u-manager", {eventId: "ev_1", from: 1, to: 9999});
+    assert.deepEqual([first.eventName, first.tagRanges, first.tags.length, first.tags[0].tagNumber, first.tags[99].tagNumber], ["架空イベント", [{from: 1, to: 100}], 100, "001", "100"]);
+    assert.equal(new Set(first.tags.map((t) => t.url)).size, 100);
+    assert.equal(/架空|invalid@|@/.test(first.tags.map((t) => t.url).join()), false);
+    await deposit(["1"]);
+    const more = await issue(90, 1200);
+    assert.deepEqual([more.tagRanges, more.tags.length, more.tags.at(-1).tagNumber], [[{from: 1, to: 1200}], 1111, "1200"]);
+    const again = await call("getTags", "u-manager", {eventId: "ev_1", from: 1, to: 100});
+    assert.deepEqual(again.tags, first.tags, "使用済みの番号を含めて、再印刷しても同じ");
+    await enable({capacity: 5});
+    assert.deepEqual((await settings()).tagRanges, [{from: 1, to: 1200}], "設定を保存しても、発行済みの範囲は変わらない");
+    assert.deepEqual((await call("getTags", "u-manager", {eventId: "ev_1", from: 1, to: 1})).tags, first.tags.slice(0, 1));
+    for (const [from, to] of [[0, 1], [2, 1], [1, 10000], ["1", 2], [1.5, 2], [1, undefined]]) assert.equal(await codeOf(call("issueTags", "u-manager", {eventId: "ev_1", from, to})), "invalid-tag-range", `${from}-${to}`);
+    assert.equal(await codeOf(call("issueTags", "u-other", {eventId: "ev_2", from: 1, to: 2})), "settings-required");
+    const {tagSecret} = (await db.collection("cloakSettings").doc("ev_1").get()).data();
+    assert.equal(Buffer.from(tagSecret, "base64").length, 32);
+    for (const result of [again, await settings(), await call("board", "u-manager", {eventId: "ev_1"}), await call("history", "u-manager", {eventId: "ev_1"}), await call("lookup", "u-staff", {eventId: "ev_1", tagNumber: "1"})]) {
+      assert.equal(JSON.stringify(result).includes(tagSecret), false);
+    }
+    // 同時に発行しても、どちらの範囲も残り、QRは1種類に決まる
+    await db.collection("cloakSettings").doc("ev_1").update({tagRanges: env.FieldValue.delete(), tagSecret: env.FieldValue.delete()});
+    const [a, b] = await Promise.all([issue(1, 10), issue(5, 20)]);
+    assert.equal(a.tags[4].url, b.tags[0].url);
+    assert.deepEqual((await settings()).tagRanges, [{from: 1, to: 20}]);
+  });
+
+  test("番号札の検証: 別イベント・改ざん・未発行の番号札は、預かり前の確認・預かり・返却のすべてで拒否する", async () => {
+    await enable({eventId: "ev_2", uid: "u-other"});
+    await issue(1, 100, {uid: "u-other", eventId: "ev_2"});
+    const foreign = scanned("5", "ev_2");
+    assert.notEqual(foreign.tagCode, scanned("5").tagCode, "同じ番号でもイベントごとに違うQR");
+    const bad = [[foreign, "tag-invalid"], [{...scanned("5"), tagNumber: "6"}, "tag-invalid"], [{tagNumber: "5", tagCode: "x"}, "tag-invalid"], [{tagNumber: "5", tagCode: ""}, "tag-invalid"],
+      [{tagNumber: "101"}, "tag-not-issued"], [{tagNumber: "A-1"}, "tag-not-issued"], [{...scanned("5"), tagNumber: "101"}, "tag-invalid"]];
+    for (const [tag, code] of bad) {
+      assert.equal(await codeOf(call("lookup", "u-staff", {eventId: "ev_1", ...tag, forDeposit: true})), code);
+      assert.equal(await codeOf(call("lookup", "u-staff", {eventId: "ev_1", ...tag})), code);
+      assert.equal(await codeOf(deposit([], {items: [{...tag, itemTypeId: type}]})), code);
+    }
+    assert.equal((await db.collection("cloakItems").get()).size, 0);
+    const check = (tag) => call("lookup", "u-staff", {eventId: "ev_1", ...scanned(tag), forDeposit: true});
+    assert.deepEqual(await check("5"), {tagNumber: "005", items: [], canDeposit: true, storedCount: 0, capacity: 60});
+    await deposit(["5"]);
+    assert.equal(await codeOf(check("5")), "tag-in-use", "使用中の番号札は、預かる前に分かる");
+    assert.equal(await codeOf(giveBack("5", {stubTag: foreign})), "tag-invalid");
+    assert.equal(await codeOf(giveBack("5", {itemTag: foreign})), "tag-invalid");
+    assert.equal((await call("lookup", "u-staff", {eventId: "ev_1", ...scanned("5")})).items[0].status, "stored");
+    assert.equal((await item("5")).status, "stored");
+    const log = (await db.collection("cloakItems").doc("ev_1_5").collection("history").get()).docs[0].data();
+    assert.equal(log.verification, "qr+tag-qr");
+  });
+
+  test("番号の再使用: 取消済みで返却の記録がない番号だけを、イベント管理者が未使用の確認と理由つきで再使用可能にできる", async () => {
+    await deposit(["1"]);
+    const release = (tagNumber, expectedSequence, extra = {}, uid) => manage("release", {tagNumber, expectedSequence, unusedConfirmed: true, ...extra}, uid);
+    assert.equal(await codeOf(release("1", 1)), "not-cancelled");
+    await manage("cancel", {tagNumber: "1", expectedSequence: 1});
+    assert.equal(await codeOf(release("1", 2, {}, "u-staff")), "permission-denied");
+    assert.equal(await codeOf(release("1", 2, {unusedConfirmed: false})), "unused-confirmation-required");
+    assert.equal(await codeOf(release("1", 2, {reason: ""})), "reason-required");
+    assert.equal(await codeOf(release("1", 1)), "item-changed");
+    assert.equal(await codeOf(deposit(["1"], {person: "p2"})), "tag-in-use");
+    const id = op();
+    await release("1", 2, {operationId: id});
+    assert.equal((await release("1", 2, {operationId: id})).replay, true);
+    assert.equal(await codeOf(release("1", 3)), "already-released");
+    assert.equal(await codeOf(giveBack("1", {expectedSequence: 3})), "already-cancelled");
+    assert.deepEqual((await call("board", "u-staff", {eventId: "ev_1"})).counts, {stored: 0, returned: 0, cancelled: 1, total: 0});
+    // 同時に使っても1件だけ
+    const reuse = await Promise.all(["p2", "p3"].map((person) => codeOf(deposit(["1"], {person, ...(person === "p3" ? {programId: "part-1"} : {})}))));
+    assert.deepEqual(reuse.sort(), ["ok", "tag-in-use"]);
+    let s = await settings();
+    assert.deepEqual([s.storedCount, s.cancelledCount, await actualStored()], [1, 0, 1]);
+    const reused = await item("1");
+    await giveBack("1", {person: reused.participantId, expectedSequence: reused.historySequence});
+    await manage("undo-return", {tagNumber: "1", expectedSequence: reused.historySequence + 1});
+    await manage("cancel", {tagNumber: "1", expectedSequence: reused.historySequence + 2});
+    assert.equal(await codeOf(release("1", reused.historySequence + 3)), "tag-was-used", "一度でも返却した番号は、取消しても再使用できない");
+    // 番号の訂正で取り消した元の番号も、確認のうえ再使用でき、訂正先にもできる
+    await deposit(["2"]);
+    await manage("correct", {tagNumber: "2", expectedSequence: 1, changes: {tagNumber: "3"}});
+    await release("2", 2);
+    await manage("correct", {tagNumber: "3", expectedSequence: 1, changes: {tagNumber: "2"}});
+    const back = await item("2");
+    assert.deepEqual([back.status, back.replacedBy, back.replaces, back.historySequence], ["stored", null, "003", 4]);
+    s = await settings();
+    assert.deepEqual([s.storedCount, s.returnedCount, s.cancelledCount], [1, 0, 2]);
+    await manage("ledger-deposit", {participantId: "p1", items: [{tagNumber: "9", itemTypeId: type}], depositedAt: new Date(clock - 2000).toISOString(), returnedAt: new Date(clock - 1000).toISOString()});
+    await manage("cancel", {tagNumber: "9", expectedSequence: 1});
+    assert.equal(await codeOf(release("9", 2)), "tag-was-used", "紙台帳で返却まで登録した番号も再使用できない");
+    const {entries} = await call("history", "u-manager", {eventId: "ev_1", tagNumber: "1"});
+    assert.deepEqual(entries.slice(0, 4).map((e) => [e.action, e.after.status]), [["deposit", "stored"], ["cancel", "cancelled"], ["release", "released"], ["deposit", "stored"]]);
   });
 
   test("再送: 同じ操作IDの再送は書き込まずに同じ結果を返す(預かり・返却・管理者操作)。同じIDで内容が違えば拒否", async () => {
@@ -259,7 +390,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
   });
 
   for (const serializeLocally of [true, false]) test(`同時操作(${serializeLocally ? "1台のサーバー" : "別々のサーバーに分かれた場合"}): 多数の端末が同時に登録しても上限を超えない。同じ番号は1件だけ。同じ品の同時返却も1回だけ`, async () => {
-    api = createCloakApi({getDb: () => db, serverTimestamp: () => env.FieldValue.serverTimestamp(), logger: silent, serializeLocally});
+    api = createCloakApi({getDb: () => db, serverTimestamp: () => env.FieldValue.serverTimestamp(), logger: silent, serializeLocally, getAppBaseUrl: () => APP});
     await enable({capacity: 5});
     const outcomes = await Promise.all(Array.from({length: 12}, (_, i) => codeOf(deposit([String(i + 1)], {person: i % 2 ? "p2" : "p1", uid: i % 3 ? "u-staff" : "u-staff2"}))));
     assert.deepEqual([outcomes.filter((c) => c === "ok").length, outcomes.filter((c) => c === "capacity-reached").length], [5, 7]);
@@ -285,7 +416,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     await giveBack("2");
     await db.collection("participants").doc("p1").delete();
     const byTag = await call("lookup", "u-staff", {eventId: "ev_1", tagNumber: "3"});
-    assert.deepEqual([byTag.participant, byTag.canDeposit, byTag.tagNumber], [undefined, false, "3"]);
+    assert.deepEqual([byTag.participant, byTag.canDeposit, byTag.tagNumber], [undefined, false, "003"]);
     assert.equal((await call("board", "u-staff", {eventId: "ev_1"})).items.length, 3);
     await giveBack("3", {publicId: undefined, identityConfirmed: true});
     assert.equal(await stored(), 0);
@@ -319,7 +450,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     await deposit(["2"]);
     assert.equal(await codeOf(correct("1", 2, {tagNumber: "2"})), "tag-in-use");
     await correct("1", 2, {tagNumber: "12"});
-    assert.deepEqual([(await item("1")).status, (await item("1")).replacedBy, (await item("12")).status, (await item("12")).participantId, (await item("12")).historySequence], ["cancelled", "12", "stored", "p2", 1]);
+    assert.deepEqual([(await item("1")).status, (await item("1")).replacedBy, (await item("12")).status, (await item("12")).participantId, (await item("12")).historySequence], ["cancelled", "012", "stored", "p2", 1]);
     assert.equal(await stored(), 2);
     assert.equal(await codeOf(deposit(["1"])), "tag-in-use");
     await giveBack("12", {person: "p2"});
@@ -381,7 +512,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     assert.deepEqual([s.storedCount, s.returnedCount, s.cancelledCount], [1, 1, 1], "設定文書の件数も実際と一致する");
     assert.equal(JSON.stringify(staff).includes("example.invalid"), false);
     const manager = await call("board", "u-manager", {eventId: "ev_1"});
-    assert.deepEqual(manager.items.map((i) => [i.tagNumber, i.participantName, i.sourceReference, i.email]), [["1", "架空 p1", "Rp1", "p1@example.invalid"], ["2", "架空 p2", "Rp2", undefined], ["3", "架空 p3", "Rp3", undefined]]);
+    assert.deepEqual(manager.items.map((i) => [i.tagNumber, i.participantName, i.sourceReference, i.email]), [["001", "架空 p1", "Rp1", "p1@example.invalid"], ["002", "架空 p2", "Rp2", undefined], ["003", "架空 p3", "Rp3", undefined]]);
     const before = (await settings()).activity;
     await deposit(["9"]);
     assert.equal((await settings()).activity, before + 1, "更新の検知に使う番号が増える");
@@ -393,6 +524,7 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     const totals = async () => { const r = await report.getReport({identity: {uid: "u-manager"}, data: {eventId: "ev_1"}}); return JSON.stringify([r.participants, aggregateMonitor(r, {testParticipantIds: r.testParticipantIds}).total]); };
     const [snapshot, summary] = [await others(), await totals()];
     await enable({capacity: 1});
+    await issue(1, 200);
     await deposit(["1"]);
     await call("lookup", "u-staff", {eventId: "ev_1", participantId: "p1", publicId: pub(1)});
     await call("board", "u-manager", {eventId: "ev_1"});
@@ -401,6 +533,9 @@ describe("クローク管理(Emulator + 実Admin SDK)", {skip: skipReason()}, ()
     await manage("undo-return", {tagNumber: "1", expectedSequence: 3});
     await manage("return-stub-lost", {tagNumber: "1", expectedSequence: 4, identityConfirmed: true});
     await manage("cancel", {tagNumber: "1", expectedSequence: 5});
+    await deposit(["3"]);
+    await manage("cancel", {tagNumber: "3", expectedSequence: 1});
+    await manage("release", {tagNumber: "3", expectedSequence: 2, unusedConfirmed: true});
     await manage("ledger-deposit", {participantId: "p1", items: [{tagNumber: "2", itemTypeId: type}], depositedAt: new Date(clock - 1000).toISOString()});
     await manage("ledger-return", {tagNumber: "2", expectedSequence: 1, returnedAt: new Date(clock).toISOString()});
     await call("history", "u-manager", {eventId: "ev_1"});

@@ -19,6 +19,7 @@ import 'auth_gate.dart';
 import 'cloak_counter_page.dart';
 import 'cloak_export.dart';
 import 'cloak_service.dart';
+import 'cloak_tags_page.dart';
 import 'cloak_widgets.dart';
 import 'xlsx_workbook.dart' show xlsxMimeType;
 
@@ -310,7 +311,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
             menu(
               '預かり受付',
               Icons.move_to_inbox,
-              'QRで参加者を確認し、番号札と紐付けて預かる',
+              '参加者のQRと、番号札のQRを読み取って預かる',
               (s) => CloakCounterPage(
                 mode: CloakCounterMode.deposit,
                 operations: operations,
@@ -321,7 +322,7 @@ class _CloakHomePageState extends State<CloakHomePage> with _SettingsPolling {
             menu(
               '返却受付',
               Icons.outbox,
-              'QRまたは管理番号と、半券を照合して返却する',
+              'お客様控えと、品物の番号札のQRを照合して返却する',
               (s) => CloakCounterPage(
                 mode: CloakCounterMode.giveBack,
                 operations: operations,
@@ -442,6 +443,29 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
   Future<void> _load() => _guard(
     () => widget.operations.service.settings(widget.operations.eventId),
   );
+
+  Future<void> _openTags() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CloakTagsPage(
+          operations: widget.operations,
+          ranges: _saved!.tagRanges,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    try {
+      final s = await widget.operations.service.settings(
+        widget.operations.eventId,
+      );
+      // 発行済みの表示だけを更新する(保存していない入力は残す)
+      if (mounted && s.revision == _saved!.revision) {
+        setState(() => _saved = s);
+      }
+    } on CloakException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
 
   void _save() {
     final capacity = int.tryParse(_capacity.text.trim());
@@ -565,6 +589,34 @@ class _CloakSettingsPageState extends State<CloakSettingsPage> {
           onPressed: _busy ? null : _load,
           child: const Text('最新の内容を読み込む'),
         ),
+        if (_saved != null) ...[
+          const SizedBox(height: 12),
+          CloakSection(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  '番号札',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _saved!.revision == 0
+                      ? '番号札は、上の設定を保存してから発行できます。'
+                      : '発行済み：${cloakRangesText(_saved!.tagRanges)}',
+                  key: const Key('cloak-issued'),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.tonalIcon(
+                  key: const Key('cloak-open-tags'),
+                  onPressed: _busy || _saved!.revision == 0 ? null : _openTags,
+                  icon: const Icon(Icons.qr_code_2),
+                  label: const Text('番号札の発行・印刷'),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     ),
   );
@@ -627,7 +679,9 @@ class _CloakBoardPageState extends State<CloakBoardPage> with _SettingsPolling {
     final query = cloakSearchKey(_query);
     return [
       for (final i in _board?.items ?? const <CloakItem>[])
-        if ((_status == null || i.status == _status) &&
+        if ((_status == null ||
+                i.status == _status ||
+                (_status == CloakStatus.cancelled && i.status.isCancelled)) &&
             (query.isEmpty ||
                 [
                   i.tagNumber,
@@ -684,7 +738,12 @@ class _CloakBoardPageState extends State<CloakBoardPage> with _SettingsPolling {
                       Wrap(
                         spacing: 8,
                         children: [
-                          for (final status in [...CloakStatus.values, null])
+                          for (final status in [
+                            CloakStatus.stored,
+                            CloakStatus.returned,
+                            CloakStatus.cancelled,
+                            null,
+                          ])
                             ChoiceChip(
                               label: Text(status?.label ?? 'すべて'),
                               selected: _status == status,
@@ -825,6 +884,7 @@ class _CloakItemPageState extends State<CloakItemPage> {
     bool identity = false,
     bool time = false,
     bool correction = false,
+    bool unused = false,
   }) async {
     final item = _item!;
     final input =
@@ -836,6 +896,7 @@ class _CloakItemPageState extends State<CloakItemPage> {
             identity: identity,
             time: time,
             correction: correction,
+            unused: unused,
             item: item,
             settings: widget.settings,
             operations: widget.operations,
@@ -960,7 +1021,7 @@ class _CloakItemPageState extends State<CloakItemPage> {
                 ],
               ),
             ),
-            if (manage && item.status != CloakStatus.cancelled)
+            if (manage && (!item.status.isCancelled || item.releasable))
               CloakSection(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -974,6 +1035,18 @@ class _CloakItemPageState extends State<CloakItemPage> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
+                        if (item.releasable)
+                          action(
+                            '番号を再使用できるようにする',
+                            () => _manage(
+                              'release',
+                              title: '番号の再使用の許可',
+                              description:
+                                  '管理番号 ${item.tagNumber} の番号札を、もう一度使えるようにします。'
+                                  '入力の間違いなどで、番号札を実際には使っていない場合だけ行ってください。',
+                              unused: true,
+                            ),
+                          ),
                         if (item.stored) ...[
                           action(
                             '半券紛失の返却',
@@ -994,7 +1067,7 @@ class _CloakItemPageState extends State<CloakItemPage> {
                               time: true,
                             ),
                           ),
-                        ] else
+                        ] else if (item.status == CloakStatus.returned)
                           action(
                             '返却を取り消す',
                             () => _manage(
@@ -1003,25 +1076,28 @@ class _CloakItemPageState extends State<CloakItemPage> {
                               description: '返却の記録を取り消し、「保管中」に戻します。',
                             ),
                           ),
-                        action(
-                          '訂正する',
-                          () => _manage(
-                            'correct',
-                            title: '訂正',
-                            description: '変更する項目だけを入力してください。',
-                            correction: true,
+                        if (!item.status.isCancelled) ...[
+                          action(
+                            '訂正する',
+                            () => _manage(
+                              'correct',
+                              title: '訂正',
+                              description: '変更する項目だけを入力してください。',
+                              correction: true,
+                            ),
                           ),
-                        ),
-                        action(
-                          '預かりを取り消す',
-                          () => _manage(
-                            'cancel',
-                            title: '預かりの取消',
-                            description:
-                                '誤って登録した預かりを取り消します。管理番号 ${item.tagNumber} は、取り消した後もこのイベントでは使えません。'
-                                '参加者や種別の間違いは「訂正する」を使ってください。',
+                          action(
+                            '預かりを取り消す',
+                            () => _manage(
+                              'cancel',
+                              title: '預かりの取消',
+                              description:
+                                  '誤って登録した預かりを取り消します。管理番号 ${item.tagNumber} は、取り消した後は使えなくなります'
+                                  '（実際には使っていない番号札は、取消の後で再使用の許可ができます）。'
+                                  '参加者や種別の間違いは「訂正する」を使ってください。',
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ],
@@ -1053,6 +1129,7 @@ class CloakHistoryTile extends StatelessWidget {
           '${cloakTime(entry.changedAt)} 記録　担当：${entry.actor}',
           if (entry.fromLedger) '実際の日時：${cloakTime(entry.occurredAt)}',
           if (entry.reason.isNotEmpty) '理由：${entry.reason}',
+          if (entry.manualTag) '番号を手入力',
           if (entry.overCapacity) '上限超過を確認して登録',
         ].join('\n'),
       ),
@@ -1086,6 +1163,7 @@ class _ManageDialog extends StatefulWidget {
     required this.identity,
     required this.time,
     required this.correction,
+    required this.unused,
     required this.item,
     required this.settings,
     required this.operations,
@@ -1095,6 +1173,7 @@ class _ManageDialog extends StatefulWidget {
   final bool identity;
   final bool time;
   final bool correction;
+  final bool unused;
   final CloakItem item;
   final CloakSettings settings;
   final CloakOperations operations;
@@ -1155,8 +1234,10 @@ class _ManageDialogState extends State<_ManageDialog> {
       return fail('理由を200文字以内で入力してください。');
     }
     if (widget.identity && !_confirmed) return fail('本人確認を済ませてください。');
+    if (widget.unused && !_confirmed) return fail('番号札を使っていないことを確認してください。');
     final extra = <String, dynamic>{
       if (widget.identity) 'identityConfirmed': true,
+      if (widget.unused) 'unusedConfirmed': true,
     };
     if (widget.time) {
       final at = parseCloakTime(_returnedAt.text);
@@ -1214,14 +1295,18 @@ class _ManageDialogState extends State<_ManageDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(widget.description),
-              if (widget.identity)
+              if (widget.identity || widget.unused)
                 CheckboxListTile(
                   key: const Key('cloak-manage-identity'),
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
                   value: _confirmed,
                   onChanged: (v) => setState(() => _confirmed = v!),
-                  title: const Text('責任者として、参加者本人であることと預かり品を確認した'),
+                  title: Text(
+                    widget.unused
+                        ? '番号札が2枚とも手元にあり、預かりに使っていないことを確認した'
+                        : '責任者として、参加者本人であることと預かり品を確認した',
+                  ),
                 ),
               if (widget.time)
                 _TimeField(
@@ -1272,7 +1357,7 @@ class _ManageDialogState extends State<_ManageDialog> {
                     controller: _tag,
                     decoration: InputDecoration(
                       labelText: '正しい管理番号（変更する場合）',
-                      helperText: '元の番号 ${item.tagNumber} は、このイベントでは使えなくなります',
+                      helperText: '元の番号 ${item.tagNumber} は、取消になります',
                       helperMaxLines: 2,
                     ),
                   ),

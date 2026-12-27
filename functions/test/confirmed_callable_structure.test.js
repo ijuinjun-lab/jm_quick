@@ -295,6 +295,8 @@ const AUTHORIZATION_MAP_PHASE_1B = {
   // クローク管理: 窓口の操作は受付スタッフ以上、設定・例外の操作・履歴はイベント管理者以上(受付キー・公開callableには無い)
   getConfirmedCloakSettings: E_STAFF,
   updateConfirmedCloakSettings: E_MANAGER,
+  issueConfirmedCloakTags: E_MANAGER,
+  getConfirmedCloakTags: E_MANAGER,
   lookupConfirmedCloak: E_STAFF,
   getConfirmedCloakBoard: E_STAFF,
   depositConfirmedCloakItems: E_STAFF,
@@ -365,7 +367,7 @@ test("Phase 1B: 全exportの入口・認可レベル・対象イベントのreso
   const current = Object.fromEntries(exportsInIndex.map(({name, rhs}) => [name, authorizationOf(rhs)]));
   assert.deepEqual(current, AUTHORIZATION_MAP_PHASE_1B);
   // 既存83本 + 配信確認の認可つき5本・内部Firestoreトリガー1本 + 手動配信確認2本 + 一斉メール下書き保存1本
-  assert.equal(exportsInIndex.length, 119); // クローク管理8本、 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
+  assert.equal(exportsInIndex.length, 121); // クローク管理10本、 改修B: 参加者検索・正式QR表示の2本、改修E・F: テスト参加者2本・モニター7本、改修G・H: 対象者確認1本・予約5本を追加
 });
 
 test("Phase 1B: confirmed業務に従来のadmin/staffOrAdminが残っていない(残すのはlegacyの明示allowlistだけ)", () => {

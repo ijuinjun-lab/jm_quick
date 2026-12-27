@@ -1,9 +1,10 @@
 // クローク管理の画面・通信・出力。通信はすべて差し替え(外部通信0)。データはすべて架空。
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' show Directory, File;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,10 +14,14 @@ import 'package:jm_quick/confirmed/cloak_counter_page.dart';
 import 'package:jm_quick/confirmed/cloak_export.dart';
 import 'package:jm_quick/confirmed/cloak_page.dart';
 import 'package:jm_quick/confirmed/cloak_service.dart';
+import 'package:jm_quick/confirmed/cloak_tag.dart';
+import 'package:jm_quick/confirmed/cloak_tag_print.dart';
+import 'package:jm_quick/confirmed/cloak_tags_page.dart';
 import 'package:jm_quick/confirmed/console_page.dart';
 import 'package:jm_quick/confirmed/import_models.dart';
 import 'package:jm_quick/confirmed/walk_in_storage.dart';
 import 'package:jm_quick/main.dart' show resolveRoute;
+import 'package:qr_flutter/qr_flutter.dart';
 
 import 'confirmed_auth_test.dart' show FakeAccessService, FakeAuthClient;
 import 'import_page_test.dart' show FakeImportService;
@@ -28,6 +33,9 @@ const _host = 'jm.example.invalid';
 const _publicId = 'pub_000000000000000000000001';
 const _qr =
     'https://$_host/reception?eventId=$_event&participantId=p1&publicId=$_publicId';
+const _code = 'AAAAAAAAAAAAAAAAAAAAAA';
+String _tagQr(String number, {String event = _event}) =>
+    'https://$_host/cloak-tag?e=$event&n=$number&k=$_code';
 
 Map<String, dynamic> _item(
   String tag, {
@@ -61,6 +69,8 @@ class _Server {
   List<Map<String, dynamic>> items = [];
   bool canDeposit = true;
   int programCount = 1;
+  int revision = 3;
+  List<Map<String, int>> tagRanges = [];
   final calls = <(String, Map<String, dynamic>)>[];
   final Map<String, http.Response Function(Map<String, dynamic>)> on = {};
   final auth = FakeAuthClient(signedIn: true);
@@ -99,7 +109,8 @@ class _Server {
       {'programId': 'part-1', 'name': '第1部'},
       {'programId': 'part-2', 'name': '第2部'},
     ],
-    'revision': 3,
+    'revision': revision,
+    'tagRanges': tagRanges,
     'storedCount': stored,
     'returnedCount': 2,
     'cancelledCount': 0,
@@ -133,7 +144,9 @@ class _Server {
         (jsonDecode(request.body) as Map)['data'] as Map,
       );
       calls.add((name, data));
-      expect(request.headers['Authorization'], 'Bearer test-token');
+      if (request.headers['Authorization'] != 'Bearer test-token') {
+        throw StateError('認証情報がありません');
+      }
       final custom = on[name];
       if (custom != null) return custom(data);
       return switch (name) {
@@ -195,6 +208,16 @@ Future<void> _tap(WidgetTester tester, String key) async {
   await tester.pumpAndSettle();
 }
 
+String _stepText(WidgetTester tester) =>
+    tester.widget<Text>(find.byKey(const Key('cloak-step'))).data!;
+
+/// 「QRが読めない場合：番号を入力」
+Future<void> _typeNumber(WidgetTester tester, String number) async {
+  await _tap(tester, 'cloak-type-number');
+  await tester.enterText(find.byKey(const Key('cloak-number-input')), number);
+  await _tap(tester, 'cloak-number-ok');
+}
+
 String _xml(List<int> bytes, String name) => utf8.decode(
   ZipDecoder().decodeBytes(bytes).findFile(name)!.content as List<int>,
 );
@@ -203,7 +226,13 @@ http.Response _returned(Map<String, dynamic> d) => _Server.ok({
   'replay': false,
   'storedCount': 0,
   'capacity': 60,
-  'items': [_item(d['tagNumber'] as String, status: 'returned', sequence: 2)],
+  'items': [
+    _item(
+      ((d['itemTag'] as Map?)?['tagNumber'] ?? d['tagNumber']) as String,
+      status: 'returned',
+      sequence: 2,
+    ),
+  ],
 });
 
 void main() {
@@ -434,6 +463,200 @@ void main() {
     });
   });
 
+  group('番号札のQR', () {
+    test('参加者のQRと番号札のQRを区別し、壊れたQR・他サイト・別ホストは受け付けない', () {
+      CloakScan parse(String raw) => parseCloakScan(raw, expectedHost: _host);
+      expect(parse(_qr), isA<CloakPersonScan>());
+      final tag = parse(_tagQr('012')) as CloakTagScan;
+      expect(tag.eventId, _event);
+      expect(tag.tag, (tagNumber: '012', code: _code));
+      for (final bad in [
+        '012',
+        'https://example.com/cloak-tag?e=$_event&n=012&k=$_code',
+        'https://$_host/cloak-tag?e=$_event&n=012',
+        'https://$_host/cloak-tag?e=$_event&n=12&k=$_code',
+        'https://$_host/cloak-tag?e=$_event&n=0x1&k=$_code',
+        'https://$_host/cloak-tag?n=012&k=$_code',
+        'https://$_host/cloak-tag?e=%FF&n=012&k=$_code',
+        'https://$_host/reception?eventId=$_event',
+        'ftp://$_host/cloak-tag?e=$_event&n=012&k=$_code',
+      ]) {
+        expect(parse(bad), isA<CloakUnknownScan>(), reason: bad);
+      }
+      expect(cloakTagLabel(' ７ '), '007');
+      expect(cloakTagLabel('0012'), '012');
+      expect(cloakTagLabel('1000'), '1000');
+    });
+
+    test('参加者が自分のスマートフォンで開いた場合は、固定の案内だけを表示する', () {
+      expect(resolveRoute(Uri.parse(_tagQr('001'))), isA<CloakTagInfoPage>());
+    });
+
+    test('PNG: QRの内容どおりの白黒画像になり、何度作っても同じ', () {
+      final url = _tagQr('001');
+      final png = buildCloakTagPng(url, scale: 3);
+      expect(png, buildCloakTagPng(url, scale: 3));
+      expect(png, isNot(buildCloakTagPng(_tagQr('002'), scale: 3)));
+      final data = ByteData.sublistView(png);
+      final size = data.getUint32(16);
+      final qr = QrImage(
+        QrCode.fromData(data: url, errorCorrectLevel: QrErrorCorrectLevel.M),
+      );
+      expect(size, (qr.moduleCount + 8) * 3);
+      final length = data.getUint32(33);
+      final raw = const ZLibDecoder().decodeBytes(png.sublist(41, 41 + length));
+      final stride = (size + 7) ~/ 8 + 1;
+      bool dark(int x, int y) =>
+          raw[y * stride + 1 + (x >> 3)] & (0x80 >> (x & 7)) == 0;
+      for (var row = -4; row < qr.moduleCount + 4; row++) {
+        for (var col = -4; col < qr.moduleCount + 4; col++) {
+          final inside =
+              row >= 0 &&
+              col >= 0 &&
+              row < qr.moduleCount &&
+              col < qr.moduleCount;
+          expect(
+            dark((col + 4) * 3 + 1, (row + 4) * 3 + 1),
+            inside && qr.isDark(row, col),
+          );
+        }
+      }
+    });
+
+    test('PDF: A4に1ページ5組。預かり品用と控えの2枚が、同じ番号・同じQRになる', () async {
+      final tags = [
+        for (var i = 1; i <= 12; i++)
+          (tagNumber: '$i'.padLeft(3, '0'), url: _tagQr('$i'.padLeft(3, '0'))),
+      ];
+      final pdf = await buildCloakTagPdf(eventName: '架空イベント', tags: tags);
+      expect(
+        pdf,
+        await buildCloakTagPdf(eventName: '架空イベント', tags: tags),
+        reason: '再印刷しても同じ',
+      );
+      final text = latin1.decode(pdf);
+      expect(text, startsWith('%PDF-1.6'));
+      expect(text, contains('/Count 3 '));
+      expect('/MediaBox [0 0 595.276 841.890]'.allMatches(text).length, 3);
+      // 相互参照表の位置が、実際のオブジェクトの位置と一致する
+      final offsets = RegExp(
+        r'^(\d{10}) 00000 n $',
+        multiLine: true,
+      ).allMatches(text).map((m) => int.parse(m.group(1)!)).toList();
+      for (final (i, offset) in offsets.indexed) {
+        expect(text.substring(offset), startsWith('${i + 1} 0 obj\n'));
+      }
+      final contents = RegExp(r'/Contents (\d+) 0 R').allMatches(text).map((m) {
+        final start = offsets[int.parse(m.group(1)!) - 1];
+        final from = text.indexOf('stream\n', start) + 7;
+        return latin1.decode(
+          const ZLibDecoder().decodeBytes(
+            pdf.sublist(from, text.indexOf('\nendstream', from)),
+          ),
+        );
+      }).toList();
+      expect(contents.length, 3);
+      for (final (index, t) in tags.indexed) {
+        final page = contents[index ~/ 5];
+        expect('(${t.tagNumber}) Tj'.allMatches(page).length, 2);
+        expect('/Q${index % 5} Do'.allMatches(page).length, 2);
+      }
+      expect('/Subtype /Form'.allMatches(text).length, 12);
+    });
+  });
+
+  group('番号札の発行・印刷', () {
+    Map<String, dynamic> issued(int from, int to) => {
+      'eventName': '架空/イベント',
+      'tagRanges': [
+        {'from': 1, 'to': to},
+      ],
+      'tags': [
+        for (var i = from; i <= to; i++)
+          {
+            'tagNumber': '$i'.padLeft(3, '0'),
+            'url': _tagQr('$i'.padLeft(3, '0')),
+          },
+      ],
+    };
+
+    testWidgets('範囲を確認して発行し、PDF・ZIP・PNGの保存とURLのコピーができる。不正な範囲は送らない', (
+      tester,
+    ) async {
+      final server = _Server(canManage: true)
+        ..on['issueConfirmedCloakTags'] = ((d) =>
+            _Server.ok(issued(d['from'] as int, d['to'] as int)))
+        ..on['getConfirmedCloakTags'] = (d) =>
+            _Server.ok(issued(d['from'] as int, d['to'] as int));
+      final saved = <(String, String, List<int>)>[];
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await tester.binding.setSurfaceSize(const Size(360, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CloakTagsPage(
+            operations: server.operations,
+            ranges: const [],
+            save: (bytes, name, type) => saved.add((name, type, bytes)),
+          ),
+        ),
+      );
+      for (final (from, to) in [('0', '5'), ('6', '5'), ('1', '10000')]) {
+        await tester.enterText(find.byKey(const Key('cloak-tag-from')), from);
+        await tester.enterText(find.byKey(const Key('cloak-tag-to')), to);
+        await _tap(tester, 'cloak-issue');
+        expect(find.textContaining('番号は1〜9999の整数'), findsOneWidget);
+      }
+      await tester.enterText(find.byKey(const Key('cloak-tag-from')), '1');
+      await tester.enterText(find.byKey(const Key('cloak-tag-to')), '6');
+      await _tap(tester, 'cloak-issue');
+      expect(server.calls, isEmpty, reason: '確認するまで発行しない');
+      await _tap(tester, 'cloak-issue-ok');
+      expect(server.of('issueConfirmedCloakTags').single, {
+        'eventId': _event,
+        'from': 1,
+        'to': 6,
+      });
+      expect(find.text('発行済み：001〜006（6組）'), findsOneWidget);
+      expect(find.textContaining('A4で2ページ'), findsOneWidget);
+      await _tap(tester, 'cloak-tags-pdf');
+      await _tap(tester, 'cloak-tags-zip');
+      await _tap(tester, 'cloak-png-002');
+      await _tap(tester, 'cloak-copy-002');
+      expect(copied, _tagQr('002'));
+      expect(saved.map((s) => (s.$1, s.$2)), [
+        ('クローク番号札_001-006_架空_イベント.pdf', 'application/pdf'),
+        ('クローク番号札QR_001-006_架空_イベント.zip', 'application/zip'),
+        ('クローク番号札QR_002.png', 'image/png'),
+      ]);
+      final zip = ZipDecoder().decodeBytes(saved[1].$3);
+      expect(zip.files.map((f) => f.name), [
+        for (var i = 1; i <= 6; i++) '00$i.png',
+      ]);
+      expect(zip.findFile('002.png')!.content, saved[2].$3);
+      await _tap(tester, 'cloak-show-tags');
+      expect(server.of('getConfirmedCloakTags').length, 1);
+      await _tap(tester, 'cloak-png-002');
+      expect(saved.last.$3, saved[2].$3, reason: '再印刷でも同じQR');
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('預かり受付', () {
     http.Response accepted(Map<String, dynamic> d) => _Server.ok({
       'replay': false,
@@ -444,29 +667,63 @@ void main() {
       ],
     });
 
-    testWidgets('QRで参加者を確認し、複数品を1回で預かる。他のQR・別イベントのQRは開かない', (tester) async {
+    testWidgets('参加者のQR→番号札のQR→種別→確定。番号の入力は不要。続けて同じ参加者の品を預かれる', (tester) async {
       final server = _Server()..on['depositConfirmedCloakItems'] = accepted;
       final scan = await _openCounter(tester, server, CloakCounterMode.deposit);
-      scan('https://example.com/');
-      await tester.pump();
-      expect(find.textContaining('参加者のQRではありません'), findsOneWidget);
-      scan(_qr.replaceFirst(_event, 'ev-other'));
-      await tester.pump();
-      expect(find.textContaining('別のイベントのQR'), findsOneWidget);
+      expect(_stepText(tester), '参加者のQRを読み取る');
+      for (final (raw, message) in [
+        ('https://example.com/', 'クロークで使えるQRではありません'),
+        (_qr.replaceFirst(_event, 'ev-other'), '別のイベントの参加者QR'),
+        (_tagQr('012'), 'これは番号札のQRです'),
+      ]) {
+        scan(raw);
+        await tester.pump();
+        expect(find.textContaining(message), findsOneWidget);
+      }
       expect(server.calls, isEmpty);
 
       scan(_qr);
       scan(_qr);
       await tester.pumpAndSettle();
-      expect(find.text('架空 花子 様'), findsOneWidget);
       expect(server.of('lookupConfirmedCloak'), [
         {'eventId': _event, 'participantId': 'p1', 'publicId': _publicId},
       ]);
+      expect(find.text('架空 花子 様'), findsOneWidget);
+      expect(find.textContaining('第1部'), findsOneWidget);
+      expect(_stepText(tester), '番号札のQRを読み取る');
+      expect(find.byType(TextField), findsNothing, reason: '通常の操作に入力欄は無い');
+
+      scan(_qr);
+      await tester.pump();
+      expect(
+        find.byKey(const Key('cloak-scan-message')),
+        findsNothing,
+        reason: '読み取ったばかりの参加者QRが写っていても、間違いとして扱わない',
+      );
+      scan(_qr.replaceFirst('p1', 'p2'));
+      await tester.pump();
+      expect(find.textContaining('これは参加者のQRです'), findsOneWidget);
+      scan(_tagQr('012', event: 'ev-other'));
+      await tester.pump();
+      expect(find.textContaining('別のイベントの番号札'), findsOneWidget);
+
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      expect(server.of('lookupConfirmedCloak').last, {
+        'eventId': _event,
+        'tagNumber': '012',
+        'tagCode': _code,
+        'forDeposit': true,
+      });
+      expect(
+        tester.widget<Text>(find.byKey(const Key('cloak-number'))).data,
+        '012',
+      );
       await _tap(tester, 'cloak-deposit');
-      expect(find.text('管理番号を入力してください。'), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('cloak-tag-0')), ' 12 ');
-      await _tap(tester, 'cloak-add-item');
-      await tester.enterText(find.byKey(const Key('cloak-tag-1')), '13');
+      expect(find.textContaining('種別を選んで'), findsWidgets);
+      expect(server.of('depositConfirmedCloakItems'), isEmpty);
+      await tester.tap(find.widgetWithText(ChoiceChip, 'コート'));
+      await tester.pumpAndSettle();
       await _tap(tester, 'cloak-deposit');
       final sent = server.of('depositConfirmedCloakItems').single;
       expect(sent.remove('operationId'), matches(RegExp(r'^[0-9a-f]{32}$')));
@@ -475,32 +732,58 @@ void main() {
         'participantId': 'p1',
         'publicId': _publicId,
         'items': [
-          {'tagNumber': '12', 'itemTypeId': 'type-a'},
-          {'tagNumber': '13', 'itemTypeId': 'type-a'},
+          {'tagNumber': '012', 'tagCode': _code, 'itemTypeId': 'type-b'},
         ],
       });
-      expect(find.textContaining('管理番号 12、13 を預かりました'), findsOneWidget);
-      expect(
-        find.byKey(const Key('cloak-deposit')),
-        findsNothing,
-        reason: '同じ画面から続けて二重に送れない',
-      );
+      expect(find.text('預かりました'), findsOneWidget);
+      expect(find.text('保管中 3 / 上限 60'), findsOneWidget);
+      expect(find.byKey(const Key('cloak-deposit')), findsNothing);
       expect(server.operations.pending, isNull);
+
+      await _tap(tester, 'cloak-another');
+      expect(_stepText(tester), '番号札のQRを読み取る');
+      expect(find.textContaining('預かり中：012'), findsOneWidget);
+      scan(_tagQr('013'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'ベビーカー'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'cloak-deposit');
+      expect(
+        server.of('depositConfirmedCloakItems').last['participantId'],
+        'p1',
+      );
       await _tap(tester, 'cloak-next');
-      expect(find.byKey(const Key('cloak-find-participant')), findsOneWidget);
+      expect(_stepText(tester), '参加者のQRを読み取る');
+      expect(find.text('架空 花子 様'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('両方の公演に参加する人は公演を選ぶ。資格のない人は預かれない', (tester) async {
+    testWidgets('小さい画面でも表示が崩れない。両方の公演に参加する人は公演を選ぶ。資格のない人は預かれない', (
+      tester,
+    ) async {
       final server = _Server()
         ..programCount = 2
         ..on['depositConfirmedCloakItems'] = accepted;
-      var scan = await _openCounter(tester, server, CloakCounterMode.deposit);
+      const small = Size(320, 568);
+      var scan = await _openCounter(
+        tester,
+        server,
+        CloakCounterMode.deposit,
+        size: small,
+      );
       scan(_qr);
       await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('cloak-tag-0')), '12');
+      scan(_tagQr('012', event: 'ev-other'));
+      await tester.pumpAndSettle();
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'コート'));
+      await tester.tap(find.widgetWithText(ChoiceChip, 'コート'));
       await _tap(tester, 'cloak-deposit');
+      expect(server.of('depositConfirmedCloakItems'), isEmpty);
       expect(find.textContaining('どの公演で預かるか'), findsOneWidget);
+      await tester.ensureVisible(find.widgetWithText(ChoiceChip, '第2部'));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ChoiceChip, '第2部'));
       await tester.pumpAndSettle();
       await _tap(tester, 'cloak-deposit');
@@ -508,20 +791,83 @@ void main() {
         server.of('depositConfirmedCloakItems').single['programId'],
         'part-2',
       );
+      expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());
       scan = await _openCounter(
         tester,
         _Server()..canDeposit = false,
         CloakCounterMode.deposit,
+        size: small,
       );
       scan(_qr);
       await tester.pumpAndSettle();
       expect(find.textContaining('有効な参加資格がない'), findsOneWidget);
-      expect(find.byKey(const Key('cloak-deposit')), findsNothing);
+      expect(_stepText(tester), '参加者のQRを読み取る');
+      expect(tester.takeException(), isNull);
     });
 
-    testWidgets('上限・番号の重複は、サーバーの理由を表示し、入力を残したまま直せる', (tester) async {
+    testWidgets('使用済み・未発行の番号札は、読み取った時点で理由を表示して止まる。押すまで問い合わせを繰り返さない', (
+      tester,
+    ) async {
+      final server = _Server();
+      final scan = await _openCounter(tester, server, CloakCounterMode.deposit);
+      scan(_qr);
+      await tester.pumpAndSettle();
+      server.on['lookupConfirmedCloak'] = (_) => _Server.refuse(
+        'ALREADY_EXISTS',
+        'tag-in-use',
+        '管理番号 012 は使用済みです。別の番号札を使ってください。',
+        http400: 409,
+      );
+      for (var i = 0; i < 3; i++) {
+        scan(_tagQr('012'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.textContaining('012 は使用済み'), findsOneWidget);
+      expect(server.of('lookupConfirmedCloak').length, 2);
+      expect(_stepText(tester), '番号札のQRを読み取る');
+      server.on.clear();
+      await _tap(tester, 'cloak-resume');
+      scan(_tagQr('013'));
+      await tester.pumpAndSettle();
+      expect(find.text('013 で預かる'), findsOneWidget);
+    });
+
+    testWidgets('QRが読めない場合だけ番号を入力できる。参加者QRがない場合は氏名で探せる', (tester) async {
+      final server = _Server()
+        ..on['depositConfirmedCloakItems'] = accepted
+        ..on['searchConfirmedParticipants'] = (_) => _Server.ok({
+          'total': 1,
+          'truncated': false,
+          'results': [
+            {'participantId': 'p1', 'name': '架空 花子', 'programs': <Object>[]},
+          ],
+        });
+      await _openCounter(tester, server, CloakCounterMode.deposit);
+      await _tap(tester, 'cloak-find-participant');
+      await tester.enterText(find.byKey(const Key('cloak-search')), '花子');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('架空 花子'));
+      await tester.pumpAndSettle();
+      await _typeNumber(tester, '12');
+      expect(find.textContaining('番号を手入力しました'), findsOneWidget);
+      expect(server.of('lookupConfirmedCloak').last, {
+        'eventId': _event,
+        'tagNumber': '012',
+        'forDeposit': true,
+      });
+      await tester.tap(find.widgetWithText(ChoiceChip, 'コート'));
+      await _tap(tester, 'cloak-deposit');
+      final sent = server.of('depositConfirmedCloakItems').single;
+      expect(sent.containsKey('publicId'), false);
+      expect(sent['items'], [
+        {'tagNumber': '012', 'itemTypeId': 'type-b'},
+      ]);
+    });
+
+    testWidgets('確定時に上限・重複で拒否されたら、理由を表示して番号札を読み直せる', (tester) async {
       final server = _Server()
         ..on['depositConfirmedCloakItems'] = (_) => _Server.refuse(
           'FAILED_PRECONDITION',
@@ -531,23 +877,26 @@ void main() {
       final scan = await _openCounter(tester, server, CloakCounterMode.deposit);
       scan(_qr);
       await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('cloak-tag-0')), '12');
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'コート'));
       await _tap(tester, 'cloak-deposit');
       expect(find.textContaining('保管上限(60点)に達している'), findsOneWidget);
-      server.on['depositConfirmedCloakItems'] = (_) => _Server.refuse(
-        'ALREADY_EXISTS',
-        'tag-in-use',
-        '管理番号 12 は使用済みです。別の番号札を使ってください。',
-        http400: 409,
-      );
       await _tap(tester, 'cloak-deposit');
-      expect(find.textContaining('12 は使用済み'), findsOneWidget);
-      final ids = server
-          .of('depositConfirmedCloakItems')
-          .map((d) => d['operationId'])
-          .toSet();
-      expect(ids.length, 2, reason: '拒否が確定した後の操作は、新しい操作として送る');
-      expect(find.widgetWithText(TextField, '12'), findsOneWidget);
+      expect(
+        server
+            .of('depositConfirmedCloakItems')
+            .map((d) => d['operationId'])
+            .toSet()
+            .length,
+        2,
+        reason: '拒否が確定した後の操作は、新しい操作として送る',
+      );
+      await _tap(tester, 'cloak-rescan-tag');
+      expect(find.text('架空 花子 様'), findsOneWidget, reason: '参加者は読み直さなくてよい');
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      expect(find.text('012 で預かる'), findsOneWidget);
     });
 
     testWidgets('通信断: 自動で再送せず、同じ操作IDで結果を確認する。確認が済むまで次の操作はできない', (tester) async {
@@ -561,7 +910,9 @@ void main() {
       final scan = await _openCounter(tester, server, CloakCounterMode.deposit);
       scan(_qr);
       await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('cloak-tag-0')), '12');
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'コート'));
       await _tap(tester, 'cloak-deposit');
       expect(
         server.of('depositConfirmedCloakItems').length,
@@ -578,7 +929,7 @@ void main() {
       expect(
         () => server.operations.deposit(
           participantId: 'p1',
-          items: [(tagNumber: '99', itemTypeId: 'type-a')],
+          items: [(tagNumber: '099', tagCode: null, itemTypeId: 'type-a')],
         ),
         throwsA(
           isA<CloakException>().having(
@@ -600,10 +951,10 @@ void main() {
         service: server.service,
         eventId: _event,
       );
-      expect(reopened.pending!.label, '預かり 番号 12');
+      expect(reopened.pending!.label, '預かり 番号 012');
       mode = 'ok';
       await _tap(tester, 'cloak-resend');
-      expect(find.textContaining('管理番号 12 を預かりました'), findsOneWidget);
+      expect(find.text('預かりました'), findsOneWidget);
       final sent = server.of('depositConfirmedCloakItems');
       expect(sent.length, 3);
       expect(
@@ -616,108 +967,144 @@ void main() {
   });
 
   group('返却受付', () {
-    testWidgets('QR: 半券の照合を済ませるまで返却できない。複数品は1点ずつ照合する', (tester) async {
-      final server = _Server();
-      server
-        ..items = [_item('12'), _item('13')]
-        ..on['returnConfirmedCloakItem'] = (d) {
-          server.items = [
-            _item('12', status: 'returned', sequence: 2),
-            _item('13'),
-          ];
-          return _returned(d);
-        };
+    testWidgets('半券→品物の番号札→参加者QR→確定。番号札が一致しなければ先へ進めない', (tester) async {
+      final server = _Server()
+        ..items = [_item('012'), _item('013')]
+        ..on['returnConfirmedCloakItem'] = _returned;
+      final scan = await _openCounter(
+        tester,
+        server,
+        CloakCounterMode.giveBack,
+        size: const Size(320, 700),
+      );
+      expect(_stepText(tester), 'お客様控えのQRを読み取る');
+      scan(_qr);
+      await tester.pump();
+      expect(find.textContaining('これは参加者のQRです'), findsOneWidget);
+      expect(server.calls, isEmpty);
+      scan(_tagQr('012'));
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      expect(server.of('lookupConfirmedCloak'), [
+        {'eventId': _event, 'tagNumber': '012', 'tagCode': _code},
+      ]);
+      expect(find.text('架空 花子 様'), findsOneWidget);
+      expect(find.textContaining('ほかに 013 も'), findsOneWidget);
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('cloak-scan-item')),
+        findsOneWidget,
+        reason: '半券が写り続けていても、2枚目として読まない',
+      );
+      await _tap(tester, 'cloak-scan-item');
+      expect(_stepText(tester), '品物の番号札のQRを読み取る');
+      scan(_tagQr('013'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('番号が一致しません'), findsOneWidget);
+      expect(find.textContaining('返却しないで'), findsOneWidget);
+      expect(_stepText(tester), '品物の番号札のQRを読み取る');
+      expect(find.byKey(const Key('cloak-return')), findsNothing);
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      expect(_stepText(tester), '参加者のQRを読み取る');
+      scan(_tagQr('012'));
+      await tester.pump();
+      expect(find.byKey(const Key('cloak-scan-message')), findsNothing);
+      scan(_qr.replaceFirst('p1', 'p2'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('預けた参加者のQRではありません'), findsOneWidget);
+      scan(_qr);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('cloak-check-identity')), findsNothing);
+      await _tap(tester, 'cloak-return');
+      expect(
+        server.of('returnConfirmedCloakItem').single..remove('operationId'),
+        {
+          'eventId': _event,
+          'stubTag': {'tagNumber': '012', 'tagCode': _code},
+          'itemTag': {'tagNumber': '012', 'tagCode': _code},
+          'participantId': 'p1',
+          'publicId': _publicId,
+          'expectedSequence': 1,
+        },
+      );
+      expect(find.text('返却しました'), findsOneWidget);
+      expect(find.byKey(const Key('cloak-another')), findsNothing);
+      await _tap(tester, 'cloak-next');
+      expect(_stepText(tester), 'お客様控えのQRを読み取る');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('参加者QRがない場合は本人確認が必須。QR破損時の手入力でも、番号の一致が必要', (tester) async {
+      final server = _Server()
+        ..items = [_item('012')]
+        ..on['returnConfirmedCloakItem'] = _returned;
       final scan = await _openCounter(
         tester,
         server,
         CloakCounterMode.giveBack,
       );
-      scan(_qr);
+      await _typeNumber(tester, '12');
+      await _tap(tester, 'cloak-scan-item');
+      await _typeNumber(tester, '13');
+      expect(find.textContaining('番号が一致しません'), findsOneWidget);
+      scan(_tagQr('012'));
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const Key('cloak-return')),
-        findsNothing,
-        reason: '品を選ぶまで返却できない',
-      );
-      await _tap(tester, 'cloak-item-12');
+      await _tap(tester, 'cloak-by-identity');
       FilledButton button() =>
           tester.widget(find.byKey(const Key('cloak-return')));
-      expect(button().onPressed, isNull, reason: 'QRだけでは返却できない');
-      expect(find.byKey(const Key('cloak-check-identity')), findsNothing);
-      await _tap(tester, 'cloak-check-stub');
-      await _tap(tester, 'cloak-item-13');
-      expect(button().onPressed, isNull, reason: '品を選び直したら、照合もやり直す');
-      await _tap(tester, 'cloak-item-12');
-      await _tap(tester, 'cloak-check-stub');
-      await _tap(tester, 'cloak-return');
-      final sent = server.of('returnConfirmedCloakItem').single
-        ..remove('operationId');
-      expect(sent, {
-        'eventId': _event,
-        'tagNumber': '12',
-        'participantId': 'p1',
-        'publicId': _publicId,
-        'expectedSequence': 1,
-        'stubConfirmed': true,
-      });
-      expect(find.textContaining('管理番号 12 を返却しました'), findsOneWidget);
-      expect(
-        find.byKey(const Key('cloak-item-13')),
-        findsOneWidget,
-        reason: '残りの品を続けて返却できる',
-      );
-      expect(button().onPressed, isNull, reason: '次の品の照合は最初から');
-    });
-
-    testWidgets('QRなし: 管理番号で開き、半券と本人確認の両方が必要。返却済みの番号は返却できない', (tester) async {
-      final server = _Server()
-        ..items = [_item('12')]
-        ..on['returnConfirmedCloakItem'] = _returned;
-      await _openCounter(tester, server, CloakCounterMode.giveBack);
-      await tester.enterText(find.byKey(const Key('cloak-return-tag')), '12');
-      await _tap(tester, 'cloak-return-tag-open');
-      FilledButton button() =>
-          tester.widget(find.byKey(const Key('cloak-return')));
-      await _tap(tester, 'cloak-check-stub');
       expect(button().onPressed, isNull);
       await _tap(tester, 'cloak-check-identity');
-      expect(button().onPressed, isNotNull);
-      server.items = [_item('12', status: 'returned', sequence: 2)];
       await _tap(tester, 'cloak-return');
-      final sent = server.of('returnConfirmedCloakItem').single;
-      expect(sent['identityConfirmed'], true);
-      expect(sent.containsKey('publicId'), false);
-      expect(find.textContaining('すべて返却済み'), findsOneWidget);
-      await _tap(tester, 'cloak-next');
-
-      await tester.enterText(find.byKey(const Key('cloak-return-tag')), '12');
-      await _tap(tester, 'cloak-return-tag-open');
-      expect(find.textContaining('管理番号 12 は返却済みです'), findsOneWidget);
-      expect(find.byKey(const Key('cloak-return')), findsNothing);
+      expect(
+        server.of('returnConfirmedCloakItem').single..remove('operationId'),
+        {
+          'eventId': _event,
+          'stubTag': {'tagNumber': '012'},
+          'itemTag': {'tagNumber': '012', 'tagCode': _code},
+          'participantId': 'p1',
+          'expectedSequence': 1,
+          'identityConfirmed': true,
+        },
+      );
     });
 
-    testWidgets('ほかの端末で先に返却された場合は、最新の状態に更新して理由を表示する', (tester) async {
-      final server = _Server();
-      server
-        ..items = [_item('12')]
-        ..on['returnConfirmedCloakItem'] = (_) {
-          server.items = [_item('12', status: 'returned', sequence: 2)];
-          return _Server.refuse(
-            'FAILED_PRECONDITION',
-            'already-returned',
-            'この預かり品は返却済みです。',
-          );
-        };
+    testWidgets('返却済みの半券では先へ進めない。ほかの端末で先に返却された場合は理由と最新の状態を表示する', (
+      tester,
+    ) async {
+      final server = _Server()
+        ..items = [_item('012', status: 'returned', sequence: 2)];
       final scan = await _openCounter(
         tester,
         server,
         CloakCounterMode.giveBack,
       );
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('012 は返却済みです'), findsOneWidget);
+      expect(find.byKey(const Key('cloak-scan-item')), findsNothing);
+      await _tap(tester, 'cloak-next');
+
+      server.items = [_item('012')];
+      server.on['returnConfirmedCloakItem'] = (_) {
+        server.items = [_item('012', status: 'returned', sequence: 2)];
+        return _Server.refuse(
+          'FAILED_PRECONDITION',
+          'already-returned',
+          'この預かり品は返却済みです。',
+        );
+      };
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'cloak-scan-item');
+      scan(_tagQr('012'));
+      await tester.pumpAndSettle();
       scan(_qr);
       await tester.pumpAndSettle();
-      await _tap(tester, 'cloak-check-stub');
       await _tap(tester, 'cloak-return');
       expect(find.text('この預かり品は返却済みです。'), findsOneWidget);
+      expect(find.byKey(const Key('cloak-not-stored')), findsOneWidget);
       expect(find.byKey(const Key('cloak-return')), findsNothing);
       expect(find.byKey(const Key('cloak-done')), findsNothing);
     });
@@ -828,6 +1215,52 @@ void main() {
         },
       );
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('番号の再使用: 取消済みで未返却の番号だけに出て、未使用の確認と理由がないと送れない', (tester) async {
+      final cancelled = _item(
+        '012',
+        status: 'cancelled',
+        sequence: 2,
+        extra: {'releasable': true},
+      );
+      final server = _Server(canManage: true)
+        ..items = [cancelled]
+        ..on['manageConfirmedCloakItem'] = (_) => _Server.ok({
+          'storedCount': 1,
+          'capacity': 60,
+          'items': [
+            {...cancelled, 'status': 'released', 'releasable': false},
+          ],
+        });
+      await openItem(tester, server);
+      expect(find.text('訂正する'), findsNothing);
+      expect(find.text('返却を取り消す'), findsNothing);
+      await tester.tap(find.text('番号を再使用できるようにする'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('cloak-reason')), '入力間違い');
+      await _tap(tester, 'cloak-manage-submit');
+      expect(find.textContaining('使っていないことを確認してください'), findsOneWidget);
+      expect(server.of('manageConfirmedCloakItem'), isEmpty);
+      await _tap(tester, 'cloak-manage-identity');
+      await _tap(tester, 'cloak-manage-submit');
+      expect(
+        server.of('manageConfirmedCloakItem').single..remove('operationId'),
+        {
+          'eventId': _event,
+          'action': 'release',
+          'reason': '入力間違い',
+          'tagNumber': '012',
+          'expectedSequence': 2,
+          'unusedConfirmed': true,
+        },
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      final used = _Server(canManage: true)
+        ..items = [_item('012', status: 'cancelled', sequence: 4)];
+      await openItem(tester, used);
+      expect(find.text('番号を再使用できるようにする'), findsNothing);
     });
 
     testWidgets('訂正: 変更した項目だけを送り、窓口で記録した日時は変更欄を出さない', (tester) async {
@@ -965,6 +1398,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('設定: 番号札は設定の保存後に発行できる。戻っても、保存していない入力は消えない', (tester) async {
+    final server = _Server(canManage: true);
+    await tester.binding.setSurfaceSize(const Size(390, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(home: CloakSettingsPage(operations: server.operations)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('発行済み：まだありません'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('cloak-capacity')), '77');
+    await _tap(tester, 'cloak-open-tags');
+    expect(find.text('番号札の発行・印刷'), findsOneWidget);
+    server.tagRanges = [
+      {'from': 1, 'to': 60},
+      {'from': 101, 'to': 101},
+    ];
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('発行済み：001〜060、101（61組）'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '77'), findsOneWidget);
+
+    server.revision = 0;
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      MaterialApp(home: CloakSettingsPage(operations: server.operations)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('保存してから発行'), findsOneWidget);
+  });
+
   test('出力: Excelは集計・一覧・履歴の3シート、CSVは一覧。メールアドレスは載せず、数式になる文字列は無害化する', () {
     final server = _Server();
     final settings = CloakSettings.fromJson(server.settings);
@@ -1005,6 +1468,7 @@ void main() {
         'action': 'correct',
         'source': 'normal',
         'reason': '渡し間違い',
+        'verification': 'qr+tag-manual',
         'changedAt': '2027-02-14T02:00:00.000Z',
         'occurredAt': '2027-02-14T02:00:00.000Z',
         'actor': 'manager@example.invalid',
@@ -1044,6 +1508,8 @@ void main() {
       _xml(xlsx, 'xl/worksheets/sheet3.xml'),
       contains('種別：コート→ベビーカー、公演：第1部→第2部'),
     );
+
+    expect(_xml(xlsx, 'xl/worksheets/sheet3.xml'), contains('番号を手入力'));
 
     final csv = buildCloakCsv(settings: settings, board: board);
     expect(csv.take(3), [0xEF, 0xBB, 0xBF]);

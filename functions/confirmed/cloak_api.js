@@ -1,17 +1,21 @@
 // クローク管理(預かり品の預かり・返却)。入場受付とは完全に分離した独立機能。
 //
 //   getSettings / updateSettings … 有効・無効、預かり品の種別、保管上限(更新はイベント管理者以上)
-//   lookup   … QR(participantId+publicId)・検索で選んだ参加者・管理番号から、参加者と預かり品を調べる(読み取り専用)
+//   issueTags / getTags … 番号札の一括発行と、発行済みの番号札のQR(再印刷用)。イベント管理者以上
+//   lookup   … 参加者のQR(participantId+publicId)・検索で選んだ参加者・番号札(QRまたは管理番号)から、参加者と預かり品を調べる(読み取り専用)
 //   board    … 保管状況・未返却一覧(読み取り専用)
 //   deposit  … 預かり(1組複数品を1回で登録)
-//   returnItem … 返却(参加者の確認 + 番号札の半券の照合が必須)
-//   manage   … イベント管理者専用: 半券紛失の返却・取消・訂正・返却の取消・紙台帳からの入力(すべて理由と履歴が必須)
+//   returnItem … 返却(半券と、預かり品に付けた番号札の一致 + 参加者の確認が必須)
+//   manage   … イベント管理者専用: 半券紛失の返却・取消・番号の再使用・訂正・返却の取消・紙台帳からの入力(すべて理由と履歴が必須)
 //   history  … 操作履歴(イベント管理者専用)
 //
 // ■ 書き込むのは cloakSettings / cloakItems / cloakItems/{id}/history だけ。participants・programAttendances・events は読むだけで、
 //   項目を追加しない。それらは transaction の外で読む(transactionで読むとロックになり、同時刻の入場受付を待たせるため)。
 // ■ 文書ID: cloakSettings/{eventId}、cloakItems/{eventId}_{管理番号}。管理番号には「_」を許さないので、イベントと番号の組と1対1になる。
-//   同じ番号は文書の新規作成(create)で必ず衝突するため、公演間でも・返却後や取消後でも、同じイベントで二度と使われない。
+//   同じ番号は同じ文書になるため、公演間でも・返却後や取消後でも、同じイベントで二度と使われない。
+//   例外は、イベント管理者が「実際には使用していない」と確認して理由を記録した、取消済みの番号だけ(返却の記録がある番号は不可)。
+// ■ 使える番号は、このイベントで発行した番号札だけ(cloak_tags.js)。QRは照合コードで検証する。
+//   番号の手入力はQRの破損などの例外で、履歴のverificationに manual と残る。
 // ■ 番号の先頭の0は区別しない(「001」と「1」は同じ番号札として扱う)。表示は登録した表記のまま。
 // ■ 保管上限: cloakSettings.storedCount(現在の保管数)を同じtransactionで増減する。全端末の操作がこの文書で直列になり、同時登録でも超えない。
 // ■ 再送: クライアントが作る operationId を履歴の文書ID(op-{operationId})に使う。同じ操作の再送は、書き込まずに現在の状態を返す。
@@ -26,6 +30,7 @@ const {isValidParticipantId, isValidProgramId} = require("../programs");
 const {passProblem} = require("./pass_api");
 const {displayPrograms, buildProgramItems} = require("./mail_view_model");
 const {retryTransaction} = require("./transaction_retry");
+const {MAX_TAG, tagLabel, verifyTagCode, tagUrl, addRange, isIssued} = require("./cloak_tags");
 
 const SETTINGS = "cloakSettings";
 const ITEMS = "cloakItems";
@@ -42,7 +47,9 @@ const MAX_CAPACITY = 9999;
 const MAX_REASON = 200;
 const MAX_BOARD_ITEMS = 5000;
 const CLOCK_SKEW_MS = 60 * 1000;
-const STATUS = Object.freeze({stored: "stored", returned: "returned", cancelled: "cancelled"});
+const STATUS = Object.freeze({stored: "stored", returned: "returned", cancelled: "cancelled", released: "released"});
+// 件数の集計では、再使用を許可した番号(released)も取消として数える
+const bucketOf = (status) => (status === STATUS.released ? STATUS.cancelled : status);
 const SOURCE = Object.freeze({normal: "normal", ledger: "ledger"});
 
 const invalid = (code) => new ApiError("invalid-argument", "入力内容を確認してください。", {code});
@@ -76,8 +83,30 @@ const itemDocId = (eventId, tagKey) => `${eventId}_${tagKey}`;
 function requireTag(value) {
   const tag = normalizeTag(value);
   if (!tag) throw invalid("invalid-tag-number");
-  return tag;
+  return /^\d+$/.test(tag.key) ? {...tag, tagNumber: tagLabel(tag.key)} : tag; // 表示は番号札の表記(3桁以上)にそろえる
 }
+
+function requireCode(value) {
+  if (value !== undefined && (typeof value !== "string" || value.length > 100)) throw invalid("invalid-tag-code");
+  return value;
+}
+
+/// 番号札1枚の指定 {tagNumber, tagCode(QRで読んだ場合)}
+function requireScannedTag(value, code) {
+  if (!value || typeof value !== "object" || Object.keys(value).some((k) => !["tagNumber", "tagCode"].includes(k))) throw invalid(code);
+  return {...requireTag(value.tagNumber), code: requireCode(value.tagCode)};
+}
+
+/// このイベントで発行した番号札であることを確認する。raw: 設定文書そのもの(秘密値を含む)
+function checkTag(raw, eventId, tag) {
+  const settings = raw || {};
+  if (tag.code !== undefined && !(/^\d+$/.test(tag.key) && verifyTagCode(settings.tagSecret, eventId, tag.key, tag.code))) {
+    throw refuse("tag-invalid", "このイベントで発行した番号札ではありません。使用しないでください。");
+  }
+  if (!isIssued(settingsOf(settings).tagRanges, tag.key)) throw refuse("tag-not-issued", `管理番号 ${tag.tagNumber} の番号札は、このイベントで発行していません。`);
+}
+
+const entryOf = (tags) => (tags.every((t) => t.code !== undefined) ? "qr" : "manual");
 
 function requireOperationId(value) {
   if (typeof value !== "string" || !OPERATION_ID_PATTERN.test(value)) throw invalid("invalid-operation-id");
@@ -98,9 +127,9 @@ function requireSequence(value) {
 function parseItems(value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_ITEMS_PER_DEPOSIT) throw invalid("invalid-items");
   const items = value.map((item) => {
-    if (!item || typeof item !== "object" || Object.keys(item).some((k) => !["tagNumber", "itemTypeId"].includes(k))) throw invalid("invalid-items");
+    if (!item || typeof item !== "object" || Object.keys(item).some((k) => !["tagNumber", "tagCode", "itemTypeId"].includes(k))) throw invalid("invalid-items");
     if (typeof item.itemTypeId !== "string" || !ITEM_TYPE_ID_PATTERN.test(item.itemTypeId)) throw invalid("invalid-item-type");
-    return {...requireTag(item.tagNumber), itemTypeId: item.itemTypeId};
+    return {...requireTag(item.tagNumber), code: requireCode(item.tagCode), itemTypeId: item.itemTypeId};
   });
   if (new Set(items.map((i) => i.key)).size !== items.length) throw invalid("duplicate-tag-in-request");
   return items;
@@ -129,6 +158,7 @@ function settingsOf(data) {
     returnedCount: Number.isInteger(s.returnedCount) ? s.returnedCount : 0,
     cancelledCount: Number.isInteger(s.cancelledCount) ? s.cancelledCount : 0,
     activity: Number.isInteger(s.activity) ? s.activity : 0,
+    tagRanges: Array.isArray(s.tagRanges) ? s.tagRanges.map(({from, to}) => ({from, to})) : [],
   };
 }
 
@@ -152,7 +182,7 @@ async function inTurn(key, run) {
   }
 }
 
-function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(), serializeLocally = true}) {
+function createCloakApi({getDb, serverTimestamp, getAppBaseUrl, logger, now = () => Date.now(), serializeLocally = true}) {
   const log = logger || console;
   const queued = serializeLocally ? inTurn : (key, run) => run();
   const settingsRef = (db, eventId) => db.collection(SETTINGS).doc(eventId);
@@ -170,7 +200,7 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     const [event, snapshot] = await Promise.all([loadEvent(db, eventId), settingsRef(db, eventId).get()]);
     const settings = settingsOf(snapshot.data());
     if (!settings.enabled) throw DISABLED();
-    return {event, settings};
+    return {event, settings, raw: snapshot.data()};
   }
 
   // ---- 参加者(読むだけ) -------------------------------------------------------------------------------
@@ -213,6 +243,9 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     return person.programs.length === 1 ? person.programs[0].programId : null;
   }
 
+  // 番号を再使用できるようにしてよいか: 取消済みで、返却の記録が一度もないものだけ
+  const canRelease = (item) => item.status === STATUS.cancelled && item.everReturned !== true;
+
   // ---- 表示用 ------------------------------------------------------------------------------------------
   function itemView(data) {
     return {
@@ -220,6 +253,7 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
       itemTypeId: data.itemTypeId, itemTypeName: data.itemTypeName, participantId: data.participantId, programId: data.programId || null,
       depositedAt: iso(data.depositedAt), depositSource: data.depositSource,
       returnedAt: iso(data.returnedAt), returnSource: data.returnSource || null, stubLost: data.stubLost === true,
+      releasable: canRelease(data),
       ...(data.replacedBy ? {replacedBy: data.replacedBy} : {}),
     };
   }
@@ -290,19 +324,69 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     return getSettings({identity, data: {eventId: input.eventId}});
   }
 
+  // ---- 番号札 ------------------------------------------------------------------------------------------
+  function tagRange(input) {
+    const {from, to} = input;
+    if (![from, to].every((n) => Number.isInteger(n) && n >= 1 && n <= MAX_TAG) || from > to) throw invalid("invalid-tag-range");
+    return {from, to};
+  }
+
+  // 発行済みの番号札のうち、指定した範囲のもの(QRの文字列つき)
+  async function getTags({data}) {
+    const input = parseKeys(data, ["eventId", "from", "to"]);
+    const {from, to} = tagRange(input);
+    const db = getDb();
+    const [event, snapshot] = await Promise.all([loadEvent(db, input.eventId), settingsRef(db, input.eventId).get()]);
+    const raw = snapshot.data() || {};
+    const {tagRanges} = settingsOf(raw);
+    const tags = [];
+    for (const r of tagRanges) {
+      for (let number = Math.max(r.from, from); number <= Math.min(r.to, to); number += 1) {
+        tags.push({tagNumber: tagLabel(number), url: tagUrl({appBaseUrl: getAppBaseUrl(), secret: raw.tagSecret, eventId: input.eventId, number})});
+      }
+    }
+    return {eventName: typeof event.eventName === "string" ? event.eventName : "", tagRanges, tags};
+  }
+
+  // 範囲を発行する。発行済みの番号を含んでいてもよい(番号もQRも変わらない)。保管上限とは無関係。
+  async function issueTags({identity, data}) {
+    const input = parseKeys(data, ["eventId", "from", "to"]);
+    const {from, to} = tagRange(input);
+    const db = getDb();
+    await loadEvent(db, input.eventId);
+    const ref = settingsRef(db, input.eventId);
+    const freshSecret = randomBytes(32).toString("base64");
+    await retryTransaction(db, async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) throw refuse("settings-required", "先にクローク設定を保存してください。");
+      const raw = snapshot.data();
+      tx.update(ref, {tagRanges: addRange(settingsOf(raw).tagRanges, from, to), tagSecret: raw.tagSecret || freshSecret,
+        tagsIssuedAt: serverTimestamp(), tagsIssuedBy: identity.uid});
+    });
+    log.info("cloak tags issued", {eventId: input.eventId, from, to, uid: identity.uid});
+    return getTags({data: input});
+  }
+
   // ---- 参照 --------------------------------------------------------------------------------------------
   // 参加者(QR・検索)または管理番号から調べる。資格を取り消された参加者も、預かり品があれば返却のため表示する。
   async function lookup({data}) {
-    const input = parseKeys(data, ["eventId", "participantId", "publicId", "tagNumber"]);
+    const input = parseKeys(data, ["eventId", "participantId", "publicId", "tagNumber", "tagCode", "forDeposit"]);
     if ((input.participantId === undefined) === (input.tagNumber === undefined)) throw invalid("invalid-lookup");
     if (input.tagNumber !== undefined && input.publicId !== undefined) throw invalid("invalid-lookup");
-    const tag = input.tagNumber === undefined ? null : requireTag(input.tagNumber);
+    if (input.tagNumber === undefined && (input.tagCode !== undefined || input.forDeposit !== undefined)) throw invalid("invalid-lookup");
+    const tag = input.tagNumber === undefined ? null : {...requireTag(input.tagNumber), code: requireCode(input.tagCode)};
     if (!tag) parseIds(input);
     const db = getDb();
-    const {event, settings} = await requireEnabled(db, input.eventId);
+    const {event, settings, raw} = await requireEnabled(db, input.eventId);
+    if (tag) checkTag(raw, input.eventId, tag);
     let participantId = input.participantId;
     if (tag) {
       const snapshot = await itemRef(db, input.eventId, tag.key).get();
+      // これから預かる番号札の確認(確定時にも、同じ条件をtransactionで確認する)
+      if (input.forDeposit === true) {
+        if (snapshot.exists && snapshot.data().status !== STATUS.released) throw tagInUse([tag.tagNumber]);
+        return {tagNumber: tag.tagNumber, items: [], canDeposit: true, storedCount: settings.storedCount, capacity: settings.capacity};
+      }
       if (!snapshot.exists || snapshot.data().eventId !== input.eventId) throw NOT_FOUND();
       participantId = snapshot.data().participantId;
     }
@@ -340,7 +424,7 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
       const snaps = await db.getAll(...refs, {fieldMask: ["eventId", "name", "kana", "sourceReference", ...(manager ? ["email"] : [])]});
       for (const s of snaps) if (s.exists && s.data().eventId === eventId) people.set(s.id, s.data());
     }
-    const count = (status) => items.filter((i) => i.status === status).length;
+    const count = (status) => items.filter((i) => bucketOf(i.status) === status).length;
     const stored = count(STATUS.stored);
     if (stored !== settings.storedCount) log.warn("cloak count mismatch", {eventId, stored, counter: settings.storedCount});
     return {
@@ -412,7 +496,7 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
       const settings = settingsOf(snaps[0].data());
       if (!settings.enabled) throw DISABLED();
       const items = snaps.slice(1, 1 + refs.length).map((s) => (s.exists ? s.data() : null));
-      const {changes, overCapacity = false} = apply({settings, items});
+      const {changes, overCapacity = false} = apply({settings, items, raw: snaps[0].data()});
       const counts = {stored: settings.storedCount, returned: settings.returnedCount, cancelled: settings.cancelledCount};
       const stamp = serverTimestamp();
       for (const {key, before, next} of changes) {
@@ -422,8 +506,8 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
         if (before) tx.update(ref, values);
         else tx.create(ref, {eventId, ...values, createdAt: stamp, createdBy: identity.uid});
         const after = {...(before || {}), ...next};
-        if (before) counts[before.status] -= 1;
-        counts[after.status] += 1;
+        if (before) counts[bucketOf(before.status)] -= 1;
+        counts[bucketOf(after.status)] += 1;
         const occurredAt = action === "return" || action === "return-stub-lost" || action === "ledger-return" ? after.returnedAt :
           action === "deposit" || action === "ledger-deposit" ? after.depositedAt : stamp;
         tx.create(historyRef(ref, operationId), {
@@ -455,22 +539,28 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     return {itemTypeId: type.itemTypeId, itemTypeName: type.name};
   };
 
-  function newItems({settings, items, tags, person, programId, source, depositedAt, returnedAt = null}) {
-    const used = tags.filter((_, i) => items[i]).map((t) => t.tagNumber);
-    if (used.length > 0) {
-      throw new ApiError("already-exists", `管理番号 ${used.join("、")} は使用済みです。別の番号札を使ってください。`, {code: "tag-in-use", tagNumbers: used});
-    }
-    return tags.map((t) => ({key: t.key, before: null, next: {
+  const tagInUse = (numbers) => new ApiError("already-exists", `管理番号 ${numbers.join("、")} は使用済みです。別の番号札を使ってください。`, {code: "tag-in-use", tagNumbers: numbers});
+
+  function newItems({raw, eventId, settings, items, tags, person, programId, source, depositedAt, returnedAt = null}) {
+    for (const t of tags) checkTag(raw, eventId, t);
+    const used = tags.filter((_, i) => items[i] && items[i].status !== STATUS.released).map((t) => t.tagNumber);
+    if (used.length > 0) throw tagInUse(used);
+    return tags.map((t, i) => ({key: t.key, before: items[i], next: {
       tagNumber: t.tagNumber, ...typeOf(settings, t.itemTypeId), participantId: person.participantId, programId,
       status: returnedAt ? STATUS.returned : STATUS.stored, depositedAt, depositSource: source, depositRecordedAt: serverTimestamp(),
       returnedAt, returnSource: returnedAt ? source : null, returnRecordedAt: returnedAt ? serverTimestamp() : null, stubLost: false,
+      everReturned: Boolean(returnedAt), replacedBy: null, replaces: null,
     }}));
+  }
+
+  function requireNotCancelled(item) {
+    if (bucketOf(item.status) === STATUS.cancelled) throw refuse("already-cancelled", "この預かりは取り消されています。");
   }
 
   function requireStored(item, expectedSequence) {
     if (!item) throw NOT_FOUND();
     if (item.status === STATUS.returned) throw refuse("already-returned", "この預かり品は返却済みです。", {returnedAt: iso(item.returnedAt)});
-    if (item.status === STATUS.cancelled) throw refuse("already-cancelled", "この預かりは取り消されています。");
+    requireNotCancelled(item);
     if (expectedSequence !== undefined && item.historySequence !== expectedSequence) throw CHANGED();
     return item;
   }
@@ -486,13 +576,13 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     const person = await loadPerson(db, event, input);
     return execute({
       identity, eventId: input.eventId, operationId, action: "deposit", keys: tags.map((t) => t.key),
-      verification: input.publicId === undefined ? "search" : "qr",
-      requestHash: digest(["deposit", input.participantId, input.publicId || null, input.programId || null, tags.map((t) => [t.key, t.itemTypeId])]),
-      apply: ({settings, items}) => {
+      verification: `${input.publicId === undefined ? "search" : "qr"}+tag-${entryOf(tags)}`,
+      requestHash: digest(["deposit", input.participantId, input.publicId || null, input.programId || null, tags.map((t) => [t.key, t.code || null, t.itemTypeId])]),
+      apply: ({settings, items, raw}) => {
         if (!person || person.baseProblem) throw UNAVAILABLE();
         if (person.problem) throw refuse("no-active-qualification", "有効な参加資格がないため、新しく預かれません。");
         const programId = chooseProgram(person, input.programId);
-        const changes = newItems({settings, items, tags, person, programId, source: SOURCE.normal, depositedAt: serverTimestamp()});
+        const changes = newItems({raw, eventId: input.eventId, settings, items, tags, person, programId, source: SOURCE.normal, depositedAt: serverTimestamp()});
         checkCapacity(settings, tags.length, {allowOver: false});
         return {changes};
       },
@@ -500,14 +590,16 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
   }
 
   // ---- 返却 --------------------------------------------------------------------------------------------
-  // 番号札の半券の照合(stubConfirmed)と、参加者の確認(QRの一致、または本人確認)の両方が必須。
+  // 参加者の半券(stubTag)と預かり品に付けた番号札(itemTag)の一致、参加者の確認(QRの一致、または本人確認)がすべて必須。
+  // 番号札はどちらもQRの照合コードで検証する。QRが破損した側だけ、番号の手入力(tagCodeなし)を認めて履歴に残す。
   async function returnItem({identity, data}) {
-    const input = parseKeys(data, ["eventId", "operationId", "tagNumber", "participantId", "publicId", "expectedSequence", "stubConfirmed", "identityConfirmed"]);
+    const input = parseKeys(data, ["eventId", "operationId", "stubTag", "itemTag", "participantId", "publicId", "expectedSequence", "identityConfirmed"]);
     const operationId = requireOperationId(input.operationId);
-    const tag = requireTag(input.tagNumber);
+    const stub = requireScannedTag(input.stubTag, "stub-tag-required");
+    const tag = requireScannedTag(input.itemTag, "item-tag-required");
     parseIds(input);
     const expectedSequence = requireSequence(input.expectedSequence);
-    if (input.stubConfirmed !== true) throw invalid("stub-confirmation-required");
+    if (stub.key !== tag.key) throw refuse("tag-mismatch", `お客様控え（${stub.tagNumber}）と預かり品の番号札（${tag.tagNumber}）が一致しません。返却しないでください。`);
     const byQr = input.publicId !== undefined;
     if (!byQr && input.identityConfirmed !== true) throw invalid("identity-confirmation-required");
     const db = getDb();
@@ -517,16 +609,18 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
       if (!p || p.eventId !== input.eventId || !samePublicId(p.publicId, input.publicId)) throw UNAVAILABLE();
     }
     return execute({
-      identity, eventId: input.eventId, operationId, action: "return", keys: [tag.key], verification: byQr ? "qr+stub" : "identity+stub",
-      requestHash: digest(["return", tag.key, input.participantId, byQr, expectedSequence]),
-      apply: ({items: [item]}) => {
+      identity, eventId: input.eventId, operationId, action: "return", keys: [tag.key],
+      verification: `${byQr ? "qr" : "identity"}+stub-${entryOf([stub])}+item-${entryOf([tag])}`,
+      requestHash: digest(["return", tag.key, stub.code || null, tag.code || null, input.participantId, byQr, expectedSequence]),
+      apply: ({raw, items: [item]}) => {
+        for (const t of [stub, tag]) checkTag(raw, input.eventId, t);
         if (item && item.participantId !== input.participantId) throw refuse("participant-mismatch", "この番号札は、別の参加者の預かり品です。返却しないでください。");
         const before = requireStored(item, expectedSequence);
         return {changes: [{key: tag.key, before, next: returned(serverTimestamp(), SOURCE.normal)}]};
       },
     });
   }
-  const returned = (at, source, stubLost = false) => ({status: STATUS.returned, returnedAt: at, returnSource: source, returnRecordedAt: serverTimestamp(), stubLost});
+  const returned = (at, source, stubLost = false) => ({status: STATUS.returned, returnedAt: at, returnSource: source, returnRecordedAt: serverTimestamp(), stubLost, everReturned: true});
 
   // ---- イベント管理者専用 ------------------------------------------------------------------------------
   function pastDate(value, code) {
@@ -540,6 +634,7 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
   const ACTIONS = {
     "return-stub-lost": [...BASE, "tagNumber", "expectedSequence", "identityConfirmed"],
     "cancel": [...BASE, "tagNumber", "expectedSequence"],
+    "release": [...BASE, "tagNumber", "expectedSequence", "unusedConfirmed"],
     "undo-return": [...BASE, "tagNumber", "expectedSequence", "overCapacityConfirmed"],
     "correct": [...BASE, "tagNumber", "expectedSequence", "changes"],
     "ledger-deposit": [...BASE, "participantId", "programId", "items", "depositedAt", "returnedAt", "overCapacityConfirmed"],
@@ -566,11 +661,11 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
       return execute({
         ...common, source: SOURCE.ledger, keys: tags.map((t) => t.key),
         requestHash: digest([action, input.participantId, input.programId || null, tags.map((t) => [t.key, t.itemTypeId]), depositedAt, returnedAt, reason]),
-        apply: ({settings, items}) => {
+        apply: ({settings, items, raw}) => {
           // 紙台帳は実際に預かった記録なので、その後に参加資格を取り消された参加者でも登録できる
           if (!person || person.baseProblem) throw UNAVAILABLE();
           const programId = chooseProgram(person, input.programId);
-          const changes = newItems({settings, items, tags, person, programId, source: SOURCE.ledger, depositedAt, returnedAt});
+          const changes = newItems({raw, eventId, settings, items, tags, person, programId, source: SOURCE.ledger, depositedAt, returnedAt});
           const overCapacity = !returnedAt && checkCapacity(settings, tags.length, {allowOver: true, confirmed: input.overCapacityConfirmed});
           return {changes, overCapacity};
         },
@@ -599,9 +694,21 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     if (action === "cancel") {
       return one(null, {apply: ({items: [item]}) => {
         if (!item) throw NOT_FOUND();
-        if (item.status === STATUS.cancelled) throw refuse("already-cancelled", "この預かりは取り消されています。");
+        requireNotCancelled(item);
         if (item.historySequence !== expectedSequence) throw CHANGED();
         return {changes: [{key: tag.key, before: item, next: {status: STATUS.cancelled}}]};
+      }});
+    }
+    if (action === "release") {
+      // 番号の再使用: 入力の間違いなどで、番号札を実際には使っていないことを確認した場合だけ
+      if (input.unusedConfirmed !== true) throw invalid("unused-confirmation-required");
+      return one(null, {apply: ({items: [item]}) => {
+        if (!item) throw NOT_FOUND();
+        if (item.status === STATUS.released) throw refuse("already-released", "この番号は、すでに再使用できます。");
+        if (item.status !== STATUS.cancelled) throw refuse("not-cancelled", "先に預かりを取り消してください。");
+        if (!canRelease(item)) throw refuse("tag-was-used", "返却の記録がある番号は、再使用できません。");
+        if (item.historySequence !== expectedSequence) throw CHANGED();
+        return {changes: [{key: tag.key, before: item, next: {status: STATUS.released}}]};
       }});
     }
     if (action === "undo-return") {
@@ -644,9 +751,9 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
     return execute({
       ...common, keys: [tag.key, ...(newTag ? [newTag.key] : [])],
       requestHash: digest([action, tag.key, expectedSequence, reason, changes]),
-      apply: ({settings, items: [item, target]}) => {
+      apply: ({settings, raw, items: [item, target]}) => {
         if (!item) throw NOT_FOUND();
-        if (item.status === STATUS.cancelled) throw refuse("already-cancelled", "この預かりは取り消されています。");
+        requireNotCancelled(item);
         if (item.historySequence !== expectedSequence) throw CHANGED();
         const next = {};
         if (needsPerson) {
@@ -669,21 +776,20 @@ function createCloakApi({getDb, serverTimestamp, logger, now = () => Date.now(),
         const audit = (v) => JSON.stringify([v.participantId, v.programId || null, v.itemTypeId, iso(v.depositedAt), iso(v.returnedAt)]);
         if (!newTag && audit({...item, ...next}) === audit(item)) throw refuse("no-change", "変更がありません。");
         if (!newTag) return {changes: [{key: tag.key, before: item, next}]};
-        // 番号の訂正: 新しい番号の記録を作り、元の番号は取消済みとして残す(元の番号も再使用しない)
+        // 番号の訂正: 新しい番号の記録を作り、元の番号は取消済みとして残す(元の番号は、再使用の許可がない限り使えない)
         if (item.status !== STATUS.stored) throw refuse("already-returned", "返却済みの預かり品の番号は変更できません。");
-        if (target) {
-          throw new ApiError("already-exists", `管理番号 ${newTag.tagNumber} は使用済みです。`, {code: "tag-in-use", tagNumbers: [newTag.tagNumber]});
-        }
+        checkTag(raw, eventId, newTag);
+        if (target && target.status !== STATUS.released) throw tagInUse([newTag.tagNumber]);
         const {historySequence, createdAt, createdBy, updatedAt, updatedBy, ...copied} = item;
         return {changes: [
           {key: tag.key, before: item, next: {status: STATUS.cancelled, replacedBy: newTag.tagNumber}},
-          {key: newTag.key, before: null, next: {...copied, ...next, tagNumber: newTag.tagNumber, replaces: item.tagNumber}},
+          {key: newTag.key, before: target, next: {...copied, ...next, tagNumber: newTag.tagNumber, replacedBy: null, replaces: item.tagNumber}},
         ]};
       },
     });
   }
 
-  return {getSettings, updateSettings, lookup, board, history, deposit, returnItem, manage};
+  return {getSettings, updateSettings, issueTags, getTags, lookup, board, history, deposit, returnItem, manage};
 }
 
 module.exports = {createCloakApi, normalizeTag, itemDocId};
